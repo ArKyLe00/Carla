@@ -1,6 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
+from CARLA.EdgeNodeCar.CAR.fused_carla_sensors import lidar_rear_clearance
 from CARLA.EdgeNodeCar.CAR.live_demo import (
     StaticObstacleIndex,
     chase_camera_transform,
@@ -8,6 +9,7 @@ from CARLA.EdgeNodeCar.CAR.live_demo import (
     nearest_obstacle,
     nearest_obstacle_distance,
     required_braking_distance,
+    reverse_recovery_steer,
     route_clears_obstacle,
     should_apply_emergency_brake,
     traffic_light_status,
@@ -86,6 +88,55 @@ class TestLiveDemoSafety(unittest.TestCase):
 
         self.assertIs(actor, close_actor)
         self.assertAlmostEqual(distance, 4.5)
+
+    def test_reverse_clearance_checks_only_points_in_rear_vehicle_corridor(self):
+        points = [
+            (-4.0, 0.0, 0.0, 0.0),
+            (4.0, 0.0, 0.0, 0.0),
+            (-3.0, 2.0, 0.0, 0.0),
+        ]
+
+        clearance = lidar_rear_clearance(
+            points,
+            vehicle_half_length_m=2.0,
+            vehicle_half_width_m=1.0,
+        )
+
+        self.assertAlmostEqual(clearance, 3.5)
+        self.assertEqual(
+            lidar_rear_clearance(
+                [],
+                vehicle_half_length_m=2.0,
+                vehicle_half_width_m=1.0,
+            ),
+            12.0,
+        )
+
+    def test_reverse_obstacle_check_detects_actors_behind_vehicle(self):
+        ego = FakeActor(1, 0.0)
+        rear_actor = FakeActor(2, -6.0)
+
+        actor, distance = nearest_obstacle(
+            ego,
+            [ego, rear_actor],
+            reverse=True,
+        )
+
+        self.assertIs(actor, rear_actor)
+        self.assertAlmostEqual(distance, 2.0)
+
+    def test_reverse_steering_is_bounded_and_uses_route_lookback(self):
+        steer = reverse_recovery_steer(
+            10.0,
+            0.0,
+            0.0,
+            [(9.5, 1.0), (10.0, 0.0), (20.0, 0.0)],
+            route_index=1,
+        )
+
+        self.assertGreaterEqual(steer, -0.5)
+        self.assertLessEqual(steer, 0.5)
+        self.assertNotEqual(steer, 0.0)
 
     def test_only_fixed_obstacles_are_added_to_route_costs(self):
         self.assertTrue(
