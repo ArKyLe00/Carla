@@ -1,4 +1,5 @@
 import argparse
+import math
 import os
 import socket
 import subprocess
@@ -12,7 +13,7 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parent
 DRIVING_DIR = ROOT / "CARLA" / "EdgeNodeCar" / "CAR"
-NODE_DIR = ROOT / "CARLA" / "EdgeServerNavigation"
+EDGE_SERVER_DIR = ROOT / "CARLA" / "EdgeServerNavigation"
 VENV_PYTHON = ROOT / ".venv" / (
     Path("Scripts") / "python.exe" if os.name == "nt" else Path("bin") / "python"
 )
@@ -34,10 +35,10 @@ def _find_free_port():
             port = server_socket.getsockname()[1]
         if port not in {2000, 8000}:
             return port
-    raise OSError("Could not find an available port for the Node server.")
+    raise OSError("Could not find an available port for EdgeServerNavigation.")
 
 
-def _start_node_server(python, port):
+def _start_edge_server_navigation(python, port, sim_delay_ms=0.0, sim_drop=0.0):
     command = [
         python,
         "-m",
@@ -49,21 +50,27 @@ def _start_node_server(python, port):
         "--port",
         str(port),
     ]
-    process = subprocess.Popen(command, cwd=NODE_DIR)
+    environment = os.environ.copy()
+    environment["EDGE_SIM_DELAY_MS"] = str(sim_delay_ms)
+    environment["EDGE_SIM_DROP"] = str(sim_drop)
+    process = subprocess.Popen(command, cwd=EDGE_SERVER_DIR, env=environment)
     health_url = f"http://127.0.0.1:{port}/health"
     deadline = time.monotonic() + 30
 
     try:
         while time.monotonic() < deadline:
             if process.poll() is not None:
-                raise RuntimeError(f"Node server exited during startup (exit code {process.returncode}).")
+                raise RuntimeError(
+                    "EdgeServerNavigation exited during startup "
+                    f"(exit code {process.returncode})."
+                )
             try:
                 with urlopen(health_url, timeout=1) as response:
                     if response.status == 200:
                         return process
             except (OSError, URLError):
                 time.sleep(0.25)
-        raise TimeoutError(f"Node server did not become ready at {health_url}.")
+        raise TimeoutError(f"EdgeServerNavigation did not become ready at {health_url}.")
     except BaseException:
         _stop_process(process)
         raise
@@ -100,11 +107,11 @@ def _run_driving(python, edge_nav_url=None):
     return subprocess.run(command, cwd=DRIVING_DIR, env=environment).returncode
 
 
-def _run_node(python):
+def _run_edge_server_navigation(python, sim_delay_ms=0.0, sim_drop=0.0):
     port = _find_free_port()
     url = f"http://127.0.0.1:{port}"
-    process = _start_node_server(python, port)
-    print(f"Node dashboard: {url}/dashboard")
+    process = _start_edge_server_navigation(python, port, sim_delay_ms, sim_drop)
+    print(f"EdgeServerNavigation dashboard: {url}/dashboard")
     _open_dashboard(f"{url}/dashboard")
     print("Press Ctrl+C to stop the server.")
     try:
@@ -115,29 +122,31 @@ def _run_node(python):
         _stop_process(process)
 
 
-def _run_both(python):
+def _run_both(python, sim_delay_ms=0.0, sim_drop=0.0):
     port = _find_free_port()
-    node_url = f"http://127.0.0.1:{port}"
-    node_process = _start_node_server(python, port)
-    print(f"Node dashboard: {node_url}/dashboard")
-    _open_dashboard(f"{node_url}/dashboard")
-    print("Starting the driving simulator client with Node navigation enabled...")
+    edge_server_url = f"http://127.0.0.1:{port}"
+    edge_server_process = _start_edge_server_navigation(
+        python, port, sim_delay_ms, sim_drop
+    )
+    print(f"EdgeServerNavigation dashboard: {edge_server_url}/dashboard")
+    _open_dashboard(f"{edge_server_url}/dashboard")
+    print("Starting EdgeNodeCar with EdgeServerNavigation enabled...")
     try:
-        return _run_driving(python, node_url)
+        return _run_driving(python, edge_server_url)
     except KeyboardInterrupt:
         return 0
     finally:
-        _stop_process(node_process)
+        _stop_process(edge_server_process)
 
 
 def _choose_command(command):
     if command is not None:
         return command
 
-    print("Select a project to run:")
-    print("  1. Driving simulator only")
-    print("  2. Node navigation server only")
-    print("  3. Both projects")
+    print("Select an application to run:")
+    print("  1. EdgeNodeCar only")
+    print("  2. EdgeServerNavigation only")
+    print("  3. Both applications")
     try:
         return input("Enter 1, 2, or 3: ").strip()
     except EOFError:
@@ -145,9 +154,32 @@ def _choose_command(command):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Launch the CARLA driving module and/or Edge Node server.")
-    parser.add_argument("command", nargs="?", choices=("1", "2", "3"), help="1: driving, 2: Edge Node, 3: both")
+    parser = argparse.ArgumentParser(
+        description="Launch EdgeNodeCar, EdgeServerNavigation, or both."
+    )
+    parser.add_argument(
+        "command",
+        nargs="?",
+        choices=("1", "2", "3"),
+        help="1: EdgeNodeCar, 2: EdgeServerNavigation, 3: both",
+    )
+    parser.add_argument(
+        "--sim-delay-ms",
+        type=float,
+        default=0.0,
+        help="extra delay on each EdgeServerNavigation step request",
+    )
+    parser.add_argument(
+        "--sim-drop",
+        type=float,
+        default=0.0,
+        help="probability from 0 to 1 that an EdgeServerNavigation step returns 503",
+    )
     args = parser.parse_args()
+    if not math.isfinite(args.sim_delay_ms) or args.sim_delay_ms < 0:
+        parser.error("--sim-delay-ms must be a finite non-negative number")
+    if not math.isfinite(args.sim_drop) or not 0.0 <= args.sim_drop <= 1.0:
+        parser.error("--sim-drop must be a number between 0 and 1")
     command = _choose_command(args.command)
 
     if command not in {"1", "2", "3"}:
@@ -168,8 +200,10 @@ def main():
         if command == "1":
             return _run_driving(python)
         if command == "2":
-            return _run_node(python)
-        return _run_both(python)
+            return _run_edge_server_navigation(
+                python, args.sim_delay_ms, args.sim_drop
+            )
+        return _run_both(python, args.sim_delay_ms, args.sim_drop)
     except (FileNotFoundError, OSError, RuntimeError, TimeoutError) as error:
         print(f"Could not start the requested project: {error}", file=sys.stderr)
         return 1

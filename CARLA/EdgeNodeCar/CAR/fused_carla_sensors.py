@@ -199,11 +199,29 @@ class ReverseRecoverySensorRig:
 
 
 class FusionSensorRig:
-    def __init__(self, world, ego, carla, fixed_delta, width, height, fov=90.0):
+    def __init__(
+        self,
+        world,
+        ego,
+        carla,
+        fixed_delta,
+        width,
+        height,
+        fov=90.0,
+        direction="forward",
+    ):
+        if direction not in ("forward", "reverse"):
+            raise ValueError("direction must be 'forward' or 'reverse'")
+        sensor_yaw = 180.0 if direction == "reverse" else 0.0
+        sensor_x = -1.5 if direction == "reverse" else 1.5
+        lidar_x = -1.5 if direction == "reverse" else 0.0
         self.actors = []
         self.queues = {}
         blueprints = world.get_blueprint_library()
-        transform = carla.Transform(carla.Location(x=1.5, z=2.0))
+        transform = carla.Transform(
+            carla.Location(x=sensor_x, z=2.0),
+            carla.Rotation(yaw=sensor_yaw),
+        )
         camera_attrs = {
             "image_size_x": width,
             "image_size_y": height,
@@ -214,7 +232,10 @@ class FusionSensorRig:
             ("depth", "sensor.camera.depth", transform, camera_attrs),
             ("semantic", "sensor.camera.semantic_segmentation", transform, camera_attrs),
             ("lidar", "sensor.lidar.ray_cast",
-             carla.Transform(carla.Location(z=2.2)), {
+             carla.Transform(
+                 carla.Location(x=lidar_x, z=2.2),
+                 carla.Rotation(yaw=sensor_yaw),
+             ), {
                  "channels": 32,
                  "points_per_second": 56000,
                  "rotation_frequency": 1.0 / fixed_delta,

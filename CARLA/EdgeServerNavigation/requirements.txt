@@ -1,4 +1,4 @@
-# Edge Node 2 Navigation Server Requirements (Zero CARLA / PyTorch Overhead)
+# EdgeServerNavigation requirements (no CARLA or PyTorch dependency)
 
 # Numerical & Graph Routing (Dynamic Physarum Solver)
 numpy>=1.22.0

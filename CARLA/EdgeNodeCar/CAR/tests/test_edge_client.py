@@ -1,4 +1,4 @@
-"""End-to-end tests for Node 1 EdgeNavClient <-> Node 2 Edge Server + local fallback."""
+"""End-to-end tests for EdgeNodeCar and EdgeServerNavigation with local fallback."""
 
 import importlib.util
 import shutil
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from CARLA.EdgeNodeCar.CAR.navigation.edge_client import EdgeNavClient
 
-NODE2_DIR = Path(__file__).resolve().parents[3] / "EdgeServerNavigation"
+EDGE_SERVER_DIR = Path(__file__).resolve().parents[3] / "EdgeServerNavigation"
 
 
 def _find_free_port() -> int:
@@ -42,7 +42,7 @@ class TestEdgeClientAndFallback(unittest.TestCase):
                 "--log-level",
                 "error",
             ],
-            cwd=str(NODE2_DIR),
+            cwd=str(EDGE_SERVER_DIR),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -55,7 +55,7 @@ class TestEdgeClientAndFallback(unittest.TestCase):
             except OSError:
                 time.sleep(0.1)
         cls.proc.terminate()
-        raise RuntimeError("Node 2 edge_server failed to start in time")
+        raise RuntimeError("EdgeServerNavigation failed to start in time")
 
     @classmethod
     def tearDownClass(cls):
@@ -66,7 +66,7 @@ class TestEdgeClientAndFallback(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 cls.proc.kill()
 
-    def test_live_node1_to_node2_and_offline_fallback(self):
+    def test_live_edgenodecar_to_edgeservernavigation_and_offline_fallback(self):
         client = EdgeNavClient(
             base_url=f"http://127.0.0.1:{self.port}",
             step_timeout_s=0.5,
@@ -95,14 +95,14 @@ class TestEdgeClientAndFallback(unittest.TestCase):
             self.assertEqual(obstacle_result["active_obstacles"], 1)
             self.assertGreaterEqual(obstacle_result["replanned_sessions"], 1)
 
-            # Live step from Node 2
+            # Live navigation step from EdgeServerNavigation.
             p0 = plan.polyline_2d[0]
             inst = client.step_navigation(x=p0[0], y=p0[1], yaw_deg=0.0, speed_kmh=15.0)
             self.assertFalse(inst.using_fallback)
             self.assertEqual(inst.nav_state, "FOLLOWING")
             self.assertLess(inst.latency_ms, 500.0)
 
-            # Simulate Node 2 unreachable mid-drive -> automatic local fallback
+            # Simulate EdgeServerNavigation becoming unreachable -> local fallback.
             client.base_url = "http://127.0.0.1:1"
             if client._http is not None:
                 client._http.close()

@@ -1,9 +1,9 @@
-"""Edge Navigation Client for Node 1 (Hybrid Edge Streaming with Local Failsafe).
+"""Edge navigation client for EdgeNodeCar with a local route failsafe.
 
-Connects Node 1 (Vehicle Onboard Driver) to Node 2 (Edge Navigation Server)
+Connects EdgeNodeCar to EdgeServerNavigation
 using a persistent HTTP keep-alive session with strict per-tick timeouts and an
-automatic local RouteFollower failsafe if Node 2 experiences latency spikes or
-disconnects mid-drive.
+automatic local RouteFollower failsafe if EdgeServerNavigation experiences
+latency spikes or disconnects mid-drive.
 """
 
 from __future__ import annotations
@@ -234,7 +234,7 @@ class EdgeNavClient:
         wait_for_destination: bool = False,
         origin_z: Optional[float] = None,
     ) -> Optional[EdgeRoutePlan]:
-        """Requests a route from Node 2 using the vehicle's current standing `origin`."""
+        """Requests a route using the vehicle's current `origin`."""
         payload: Dict[str, Any] = {
             "map_name": map_name,
             "origin": [float(v) for v in origin],
@@ -313,7 +313,7 @@ class EdgeNavClient:
         failsafe_blocked: bool = False,
         z: Optional[float] = None,
     ) -> EdgeStepInstruction:
-        """Gets navigation instruction from Node 2, falling back locally on timeout/error."""
+        """Gets navigation from EdgeServerNavigation or falls back locally."""
         if self.route_id is None or self.active_plan is None:
             raise RuntimeError("No active route; call plan_route() first.")
 

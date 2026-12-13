@@ -1,4 +1,4 @@
-"""Navigation package for Node 1 CARLA autonomous route following."""
+"""Navigation package for EdgeNodeCar autonomous route following."""
 
 from CARLA.EdgeNodeCar.CAR.navigation.edge_client import (
     MODEL_STEER_WEIGHT,

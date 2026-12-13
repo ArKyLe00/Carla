@@ -1,4 +1,4 @@
-"""Offline Road-Cache Router for Edge Node 2 (forward-only weighted routing).
+"""Offline Road-Cache Router for EdgeServerNavigation (forward-only weighted routing).
 
 Reconstructs a connected graph from config/*_roads_cache.json on demand,
 preserving source coordinates and charging explicit distances for graph connectors.

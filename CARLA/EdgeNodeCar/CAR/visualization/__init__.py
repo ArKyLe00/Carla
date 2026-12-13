@@ -1,4 +1,4 @@
-"""Visualization package for Node 1 CARLA live minimap overlay."""
+"""Visualization package for the EdgeNodeCar live minimap overlay."""
 
 from CARLA.EdgeNodeCar.CAR.visualization.minimap import Minimap
 

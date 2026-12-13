@@ -1,4 +1,4 @@
-"""Offline Road-Cache Router for Edge Node 1 (forward-only weighted routing).
+"""Offline Road-Cache Router for EdgeNodeCar (forward-only weighted routing).
 
 Builds a lightweight topological road graph from config/*_roads_cache.json on demand
 (keeping only one directed map graph in RAM at a time) and produces
