@@ -12,6 +12,23 @@ This repository contains two cooperating applications:
 
 The virtual environment should include the dependencies from both projects' `requirements.txt` files.
 
+## First-time setup on Windows
+
+Install Python 3.12, clone this repository, then open PowerShell in the repository root and run:
+
+```powershell
+.\setup.ps1
+```
+
+The script creates `.venv`, installs both applications' requirements, checks the installed packages, and prints the launcher command. If PowerShell blocks the script, allow it for the current terminal only and retry:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\setup.ps1
+```
+
+To run the driving client, install the CARLA simulator separately and install its matching PythonAPI wheel into the project environment. The script warns if `import carla` is unavailable; the Edge Node server does not require CARLA.
+
 ## Start the applications
 
 From the repository root, run:
