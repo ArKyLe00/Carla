@@ -36,7 +36,7 @@ MAX_REVERSE_RECOVERY_S = 4.0
 MAX_REVERSE_SPEED_KMH = 4.0
 MIN_REVERSE_CLEARANCE_M = 4.0
 REVERSE_STOP_CLEARANCE_M = 1.5
-REVERSE_RECOVERY_THROTTLE = 0.35
+REVERSE_RECOVERY_THROTTLE = 0.65
 REVERSE_NO_MOTION_TIMEOUT_S = 1.0
 MIN_REVERSE_PROGRESS_M = 0.15
 
@@ -304,7 +304,8 @@ def nearest_obstacle(ego, actors, reverse=False):
         actor_box = actor.bounding_box
         dx = actor_transform.location.x - ego_transform.location.x
         dy = actor_transform.location.y - ego_transform.location.y
-        dz = actor_transform.location.z - ego_transform.location.z
+        ego_box_loc_z = float(getattr(getattr(ego_box, "location", None), "z", 0.0))
+        dz = actor_transform.location.z - (ego_transform.location.z + ego_box_loc_z)
         forward = (dx * cos_yaw + dy * sin_yaw) * (-1.0 if reverse else 1.0)
         lateral = -dx * sin_yaw + dy * cos_yaw
 
@@ -343,7 +344,20 @@ def nearest_obstacle(ego, actors, reverse=False):
             0.0, abs(dz) - abs(ego_box.extent.z) - abs(actor_box.extent.z)
         )
         if getattr(actor, "is_static_environment", False):
-            if lateral_gap > 0.35 or vertical_gap > 0.25:
+            actor_top_z = actor_transform.location.z + abs(actor_box.extent.z)
+            oversized_off_center = (
+                actor_lateral_extent > 2.0
+                and abs(lateral) > ego_box.extent.y + 1.5
+            )
+            if (
+                lateral_gap > 0.0
+                or vertical_gap > 0.25
+                or actor_top_z <= ego_transform.location.z + 0.20
+                or oversized_off_center
+            ):
+                continue
+        else:
+            if lateral_gap > 0.0 or vertical_gap > 0.5:
                 continue
         distance = math.sqrt(
             forward_gap**2 + lateral_gap**2 + vertical_gap**2
@@ -1492,17 +1506,6 @@ def main():
                         speed_error = args.target_speed - speed
                         throttle = float(np.clip(speed_error * 0.04, 0.0, 0.5))
                         brake = float(np.clip(-speed_error * 0.04, 0.0, 1.0))
-                arrived_lock = (
-                    (edge_inst is not None and edge_inst.nav_state == "ARRIVED")
-                    or (route_follower is not None and NavigationState is not None and route_follower.state == NavigationState.ARRIVED)
-                )
-                ego.apply_control(carla.VehicleControl(
-                    throttle=throttle,
-                    steer=steer_command,
-                    brake=brake,
-                    hand_brake=arrived_lock,
-                ))
-                model_time_run += args.fixed_delta
             if reverse_recovery_active:
                 throttle = (
                     REVERSE_RECOVERY_THROTTLE
@@ -1531,6 +1534,18 @@ def main():
                     steer=safety_steer,
                     brake=1.0,
                 ))
+            elif not state["auto"]:
+                arrived_lock = (
+                    (edge_inst is not None and edge_inst.nav_state == "ARRIVED")
+                    or (route_follower is not None and NavigationState is not None and route_follower.state == NavigationState.ARRIVED)
+                )
+                ego.apply_control(carla.VehicleControl(
+                    throttle=throttle,
+                    steer=steer_command,
+                    brake=brake,
+                    hand_brake=arrived_lock,
+                ))
+                model_time_run += args.fixed_delta
 
             pipeline_ms = (time.perf_counter() - pipeline_start) * 1000
             sim_time_run += args.fixed_delta

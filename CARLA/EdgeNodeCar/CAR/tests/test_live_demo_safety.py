@@ -185,7 +185,7 @@ class TestLiveDemoSafety(unittest.TestCase):
         )
         self.assertFalse(is_fixed_obstacle(SimpleNamespace(type_id="vehicle.tesla")))
 
-    def test_safety_zone_ignores_rear_and_back_actors_but_protects_front_and_front_sides(self):
+    def test_safety_zone_ignores_rear_and_side_actors_and_protects_front_only(self):
         ego = FakeActor(1, 0.0)  # extent = (2.0, 1.0, 1.0)
         
         # 1. Back/rear actor directly behind vehicle (x = -6.0)
@@ -196,16 +196,16 @@ class TestLiveDemoSafety(unittest.TestCase):
         rear_side_actor = FakeActor(3, -1.5, y=2.0)
         self.assertIsNone(nearest_obstacle_distance(ego, [ego, rear_side_actor]))
         
-        # 3. Front-side actor beside front fender (x = 1.0, y = 2.5, extent = (1.0, 1.0, 1.0))
-        # lateral_gap = 2.5 - 1.0 (ego) - 1.0 (actor) = 0.5m
-        front_side_actor = FakeActor(4, 1.0, y=2.5, extent=(1.0, 1.0, 1.0))
-        d_front_side = nearest_obstacle_distance(ego, [ego, front_side_actor])
-        self.assertIsNotNone(d_front_side)
-        self.assertAlmostEqual(d_front_side, 0.5)
+        # 3. Front-side actors (front-right / front-left) outside vehicle width -> ignored
+        front_right_actor = FakeActor(4, 1.0, y=2.5, extent=(1.0, 1.0, 1.0))
+        front_left_actor = FakeActor(5, 6.0, y=-2.5, extent=(1.0, 1.0, 1.0))
+        self.assertIsNone(
+            nearest_obstacle_distance(ego, [ego, front_right_actor, front_left_actor])
+        )
 
         # 4. Front actor ahead of front bumper (x = 7.0, extent = (2.0, 1.0, 1.0))
         # forward_gap = 7.0 - 2.0 (ego) - 2.0 (actor) = 3.0m
-        front_actor = FakeActor(5, 7.0)
+        front_actor = FakeActor(6, 7.0)
         d_front = nearest_obstacle_distance(ego, [ego, front_actor])
         self.assertIsNotNone(d_front)
         self.assertAlmostEqual(d_front, 3.0)
@@ -271,6 +271,29 @@ class TestLiveDemoSafety(unittest.TestCase):
         obstacle.is_static_environment = True
 
         self.assertAlmostEqual(nearest_obstacle_distance(ego, [ego, obstacle]), 4.0)
+
+    def test_static_obstacle_braking_ignores_roadside_and_ground_level_meshes(self):
+        ego = FakeActor(1, 0.0)
+        roadside = FakeActor(2, 6.0, y=1.45, extent=(0.5, 0.2, 1.0))
+        roadside.is_static_environment = True
+        ground_curb = FakeActor(3, 6.0, y=0.0, z=0.05, extent=(0.5, 0.5, 0.1))
+        ground_curb.is_static_environment = True
+        off_center_building = FakeActor(4, 6.0, y=6.0, extent=(4.0, 5.5, 3.0))
+        off_center_building.is_static_environment = True
+        frontal = FakeActor(5, 10.0, extent=(0.5, 0.5, 1.0))
+        frontal.is_static_environment = True
+
+        self.assertAlmostEqual(
+            nearest_obstacle_distance(
+                ego, [ego, roadside, ground_curb, off_center_building, frontal]
+            ),
+            7.5,
+        )
+
+    def test_safety_zone_ignores_adjacent_lane_vehicles(self):
+        ego = FakeActor(1, 0.0)  # extent = (2.0, 1.0, 1.0)
+        adjacent_lane_car = FakeActor(2, 6.0, y=3.5, extent=(2.0, 1.0, 1.0))
+        self.assertIsNone(nearest_obstacle_distance(ego, [ego, adjacent_lane_car]))
 
     def test_traffic_light_status_is_normalized_for_hud(self):
         vehicle = FakeActor(1, 0.0)
