@@ -18,6 +18,8 @@ For Python setup, launching the applications, and running tests, see the
 
 ## Documentation
 
+- [Interactive training launcher](train_and_collect.py): select and load a CARLA
+  map, collect forward or reverse demonstrations, and train from the menu.
 - [EdgeNodeCar driving application](CARLA/EdgeNodeCar/CAR/README.md): onboard
   architecture, navigation, safety behavior, and quick start.
 - [EdgeServerNavigation](CARLA/EdgeServerNavigation/README.md): route planning,
@@ -34,3 +36,9 @@ The training guide links to the collection and training Python entry points:
 [`collect_data.py`](CARLA/EdgeNodeCar/training/collect_data.py),
 [`train_model.py`](CARLA/EdgeNodeCar/training/train_model.py), and
 [`master.py`](CARLA/EdgeNodeCar/training/master.py).
+
+For the menu-driven workflow, start CARLA and run from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe train_and_collect.py
+```

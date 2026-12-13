@@ -15,6 +15,18 @@ is spawned.
   the collector temporarily enables synchronous mode and restores world settings
   when it exits.
 
+For an interactive workflow that selects and loads a CARLA map, chooses forward
+or reverse behavior, and then collects and/or trains, start CARLA and run this
+from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe train_and_collect.py
+```
+
+Reverse collection uses confirmed manual controls and trains a separate
+reverse checkpoint. The launcher reuses the collector and trainer documented
+below.
+
 ## Collecting data
 
 [`collect_data.py`](./collect_data.py) records synchronized RGB, depth,
