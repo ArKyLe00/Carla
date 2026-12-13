@@ -1,4 +1,5 @@
 import argparse
+import math
 import os
 import socket
 import subprocess
@@ -37,7 +38,7 @@ def _find_free_port():
     raise OSError("Could not find an available port for the Node server.")
 
 
-def _start_node_server(python, port):
+def _start_node_server(python, port, sim_delay_ms=0.0, sim_drop=0.0):
     command = [
         python,
         "-m",
@@ -49,7 +50,10 @@ def _start_node_server(python, port):
         "--port",
         str(port),
     ]
-    process = subprocess.Popen(command, cwd=NODE_DIR)
+    environment = os.environ.copy()
+    environment["EDGE_SIM_DELAY_MS"] = str(sim_delay_ms)
+    environment["EDGE_SIM_DROP"] = str(sim_drop)
+    process = subprocess.Popen(command, cwd=NODE_DIR, env=environment)
     health_url = f"http://127.0.0.1:{port}/health"
     deadline = time.monotonic() + 30
 
@@ -100,10 +104,10 @@ def _run_driving(python, edge_nav_url=None):
     return subprocess.run(command, cwd=DRIVING_DIR, env=environment).returncode
 
 
-def _run_node(python):
+def _run_node(python, sim_delay_ms=0.0, sim_drop=0.0):
     port = _find_free_port()
     url = f"http://127.0.0.1:{port}"
-    process = _start_node_server(python, port)
+    process = _start_node_server(python, port, sim_delay_ms, sim_drop)
     print(f"Node dashboard: {url}/dashboard")
     _open_dashboard(f"{url}/dashboard")
     print("Press Ctrl+C to stop the server.")
@@ -115,10 +119,10 @@ def _run_node(python):
         _stop_process(process)
 
 
-def _run_both(python):
+def _run_both(python, sim_delay_ms=0.0, sim_drop=0.0):
     port = _find_free_port()
     node_url = f"http://127.0.0.1:{port}"
-    node_process = _start_node_server(python, port)
+    node_process = _start_node_server(python, port, sim_delay_ms, sim_drop)
     print(f"Node dashboard: {node_url}/dashboard")
     _open_dashboard(f"{node_url}/dashboard")
     print("Starting the driving simulator client with Node navigation enabled...")
@@ -147,7 +151,23 @@ def _choose_command(command):
 def main():
     parser = argparse.ArgumentParser(description="Launch the CARLA driving module and/or Edge Node server.")
     parser.add_argument("command", nargs="?", choices=("1", "2", "3"), help="1: driving, 2: Edge Node, 3: both")
+    parser.add_argument(
+        "--sim-delay-ms",
+        type=float,
+        default=0.0,
+        help="extra delay on each Edge Node navigation step request",
+    )
+    parser.add_argument(
+        "--sim-drop",
+        type=float,
+        default=0.0,
+        help="probability from 0 to 1 that an Edge Node navigation step returns 503",
+    )
     args = parser.parse_args()
+    if not math.isfinite(args.sim_delay_ms) or args.sim_delay_ms < 0:
+        parser.error("--sim-delay-ms must be a finite non-negative number")
+    if not math.isfinite(args.sim_drop) or not 0.0 <= args.sim_drop <= 1.0:
+        parser.error("--sim-drop must be a number between 0 and 1")
     command = _choose_command(args.command)
 
     if command not in {"1", "2", "3"}:
@@ -168,8 +188,8 @@ def main():
         if command == "1":
             return _run_driving(python)
         if command == "2":
-            return _run_node(python)
-        return _run_both(python)
+            return _run_node(python, args.sim_delay_ms, args.sim_drop)
+        return _run_both(python, args.sim_delay_ms, args.sim_drop)
     except (FileNotFoundError, OSError, RuntimeError, TimeoutError) as error:
         print(f"Could not start the requested project: {error}", file=sys.stderr)
         return 1

@@ -8,6 +8,10 @@ mobile/web dashboard (/dashboard) with tap-anywhere destination picking.
 
 from __future__ import annotations
 
+import asyncio
+import math
+import os
+import random
 import uuid
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
@@ -15,7 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from navigation.gps_tracker import GPSTracker
 from navigation.offline_router import ROUTING_ALGORITHM, OfflineCacheRouter, infer_maneuver
@@ -55,6 +59,39 @@ app = FastAPI(
 
 router = OfflineCacheRouter()
 sessions: OrderedDict[str, NavigationSession] = OrderedDict()
+
+try:
+    SIM_DELAY_MS = float(os.environ.get("EDGE_SIM_DELAY_MS", "0"))
+    SIM_DROP_PROBABILITY = float(os.environ.get("EDGE_SIM_DROP", "0"))
+except ValueError as exc:
+    raise ValueError("Edge simulation settings must be numeric") from exc
+
+if not math.isfinite(SIM_DELAY_MS) or SIM_DELAY_MS < 0:
+    raise ValueError("EDGE_SIM_DELAY_MS must be a finite non-negative number")
+if (
+    not math.isfinite(SIM_DROP_PROBABILITY)
+    or not 0.0 <= SIM_DROP_PROBABILITY <= 1.0
+):
+    raise ValueError("EDGE_SIM_DROP must be a number between 0 and 1")
+
+app.state.sim_delay_ms = SIM_DELAY_MS
+app.state.sim_drop_probability = SIM_DROP_PROBABILITY
+
+
+@app.middleware("http")
+async def simulate_navigation_link(request, call_next):
+    if request.url.path == "/navigation/step":
+        if app.state.sim_delay_ms > 0:
+            await asyncio.sleep(app.state.sim_delay_ms / 1000.0)
+        if (
+            app.state.sim_drop_probability > 0
+            and random.random() < app.state.sim_drop_probability
+        ):
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "Simulated navigation link drop"},
+            )
+    return await call_next(request)
 
 
 def _serialize_waypoints(waypoints: list) -> List[List[float]]:

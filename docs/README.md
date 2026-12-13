@@ -12,6 +12,8 @@ This repository contains two cooperating applications:
 
 The virtual environment should include the dependencies from both projects' `requirements.txt` files.
 
+See [evaluation_report.md](./evaluation_report.md) for the benchmark protocol, link-impairment controls, current evidence inventory, and outstanding controlled experiments.
+
 ## First-time setup on Windows
 
 Install Python 3.12, clone this repository, then open PowerShell in the repository root and run:
@@ -77,6 +79,11 @@ You can also select an option directly:
 ```
 
 Option `3` always asks for confirmation before starting either application. Press `Ctrl+C` to stop the running application(s).
+For Edge link testing, pass `--sim-delay-ms` (non-negative milliseconds) and `--sim-drop` (probability from 0 to 1); impairment is applied to navigation-step requests only. For example:
+
+```powershell
+.\.venv\Scripts\python.exe run.py 3 --sim-delay-ms 30 --sim-drop 0.05
+```
 
 ## Run tests
 

@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from edge_server import app, router
@@ -23,6 +24,22 @@ class TestEdgeNavigationServer(unittest.TestCase):
         self.assertEqual(maps_res.status_code, 200)
         maps = maps_res.json()["supported_maps"]
         self.assertEqual(maps, ["Town04"])
+
+    def test_navigation_link_impairment_delays_and_drops_step_requests_only(self):
+        previous_delay = app.state.sim_delay_ms
+        previous_drop = app.state.sim_drop_probability
+        app.state.sim_delay_ms = 10.0
+        app.state.sim_drop_probability = 1.0
+        try:
+            with patch("edge_server.asyncio.sleep", new_callable=AsyncMock) as sleep:
+                response = self.client.post("/navigation/step", json={})
+            sleep.assert_awaited_once_with(0.01)
+            self.assertEqual(response.status_code, 503)
+            self.assertIn("Simulated navigation link drop", response.text)
+            self.assertEqual(self.client.get("/health").status_code, 200)
+        finally:
+            app.state.sim_delay_ms = previous_delay
+            app.state.sim_drop_probability = previous_drop
 
     def test_plan_route_from_vehicle_standing_location_default_dest(self):
         # Vehicle standing at (0.0, 0.0) in Town04, no destination specified -> uses default
