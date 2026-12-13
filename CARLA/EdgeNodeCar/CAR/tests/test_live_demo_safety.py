@@ -4,10 +4,13 @@ from types import SimpleNamespace
 from CARLA.EdgeNodeCar.CAR.fused_carla_sensors import lidar_rear_clearance
 from CARLA.EdgeNodeCar.CAR.live_demo import (
     StaticObstacleIndex,
+    apply_lane_departure_guard,
     chase_camera_transform,
     is_fixed_obstacle,
+    lane_state,
     nearest_obstacle,
     nearest_obstacle_distance,
+    record_breadcrumb,
     required_braking_distance,
     reverse_recovery_clearance_issue,
     reverse_recovery_has_stalled,
@@ -140,6 +143,24 @@ class TestLiveDemoSafety(unittest.TestCase):
         self.assertGreaterEqual(steer, -0.5)
         self.assertLessEqual(steer, 0.5)
         self.assertNotEqual(steer, 0.0)
+
+    def test_breadcrumb_history_caps_at_20m_and_steers_toward_target_side(self):
+        breadcrumbs = []
+        for x in range(0, 30):
+            record_breadcrumb(breadcrumbs, float(x), 0.0, max_history_m=20.0, min_spacing_m=0.5)
+        self.assertGreater(breadcrumbs[0][0], 5.0)
+        self.assertEqual(breadcrumbs[-1], (29.0, 0.0))
+
+        # Target behind and to the right (+Y in CARLA) -> positive steer
+        right_steer = reverse_recovery_steer(
+            10.0, 0.0, 0.0, [], breadcrumbs=[(7.0, 1.5), (10.0, 0.0)]
+        )
+        # Target behind and to the left (-Y in CARLA) -> negative steer
+        left_steer = reverse_recovery_steer(
+            10.0, 0.0, 0.0, [], breadcrumbs=[(7.0, -1.5), (10.0, 0.0)]
+        )
+        self.assertGreater(right_steer, 0.0)
+        self.assertLess(left_steer, 0.0)
 
     def test_reverse_recovery_reports_clearance_and_sensor_reasons(self):
         self.assertEqual(
@@ -304,6 +325,22 @@ class TestLiveDemoSafety(unittest.TestCase):
         self.assertEqual(traffic_light_status(vehicle), "RED")
         vehicle.traffic_light = None
         self.assertEqual(traffic_light_status(vehicle), "NONE")
+
+    def test_lane_departure_guard_corrects_right_and_left_drift(self):
+        # Within lane -> unchanged
+        s_ok, t_ok = apply_lane_departure_guard(0.1, 0.5, 0.4, 2.0, True)
+        self.assertAlmostEqual(s_ok, 0.1)
+        self.assertAlmostEqual(t_ok, 0.5)
+
+        # Drifted right (+1.6m) -> steers left (< 0) and caps throttle
+        s_right, t_right = apply_lane_departure_guard(0.2, 0.5, 1.6, 5.0, True)
+        self.assertLess(s_right, 0.0)
+        self.assertAlmostEqual(t_right, 0.15)
+
+        # Off driving lane -> steers back toward center and caps throttle
+        s_off, t_off = apply_lane_departure_guard(0.0, 0.4, -1.0, -5.0, False)
+        self.assertGreater(s_off, 0.0)
+        self.assertAlmostEqual(t_off, 0.15)
 
 
 if __name__ == "__main__":
