@@ -54,12 +54,17 @@ training sensor:
 .\.venv\Scripts\python.exe CARLA\EdgeNodeCar\training\collect_data.py --behavior forward --control-mode manual --spawn-index 0
 ```
 
-In confirmed manual mode, use **W** to raise throttle, **S** to increase
-braking, **A/D** to steer, **X** to center steering, **E** to release pedals,
-**Space** for full braking, and **Q** to finish. In autopilot mode, **Q** ends
-the current episode; `--max-seconds` can end it automatically. Each episode
-starts a fresh vehicle at its spawn index. Samples are synchronized and
-downsampled at 160x90.
+In confirmed forward manual mode, use **W** to raise throttle, **S** to brake,
+**A/D** to steer, **X** to center steering, **E** to release pedals, **Space**
+for full braking, and **Q** to finish. In reverse manual mode, the chase camera
+sits in front of the vehicle and faces backward so the rear is visible. Use
+**W** for forward throttle, **S** for reverse throttle, **A/D** to steer, **X**
+to center, **E** to release pedals, **Space** to brake, and **Q** to finish.
+Direction changes brake to a stop before shifting. Forward repositioning in a
+reverse episode is not recorded; reverse samples are saved only when rear
+clearance is safe. In autopilot mode, **Q** ends the current episode;
+`--max-seconds` can end it automatically. Each episode starts a fresh vehicle
+at its spawn index. Samples are synchronized and downsampled at 160x90.
 
 The master command runs the collector once per episode. To collect individual
 episodes directly, use [`collect_data.py`](./collect_data.py); each run gets a
