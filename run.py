@@ -143,14 +143,17 @@ def _choose_map(map_name=None):
     for index, name in enumerate(RUN_MAPS, start=1):
         print(f"  {index}. {name}")
     try:
-        response = input("Enter 1, 2, 3, or 4: ").strip()
+        while True:
+            response = input("Enter 1, 2, 3, or 4: ").strip()
+            try:
+                selected = int(response) - 1
+            except ValueError:
+                selected = -1
+            if 0 <= selected < len(RUN_MAPS):
+                return RUN_MAPS[selected]
+            print(f"Enter a number from 1 to {len(RUN_MAPS)}.")
     except EOFError:
         return None
-    try:
-        selected = int(response) - 1
-    except ValueError:
-        return None
-    return RUN_MAPS[selected] if 0 <= selected < len(RUN_MAPS) else None
 
 
 def _prepare_map(python, map_name, host, port):

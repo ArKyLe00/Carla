@@ -26,7 +26,8 @@ class TestEdgeNavigationServer(unittest.TestCase):
         maps_res = self.client.get("/maps")
         self.assertEqual(maps_res.status_code, 200)
         maps = maps_res.json()["supported_maps"]
-        self.assertEqual(maps, ["Town04"])
+        self.assertIn("Town04", maps)
+        self.assertEqual(len(maps), len(set(maps)))
 
     def test_generated_optimized_map_cache_is_available_to_routes_and_dashboard(self):
         cache = {
@@ -174,8 +175,9 @@ class TestEdgeNavigationServer(unittest.TestCase):
     def test_dashboard_and_dynamic_tap_destination(self):
         dash = self.client.get("/dashboard")
         self.assertEqual(dash.status_code, 200)
-        self.assertIn("Loading Town04 road network", dash.text)
-        self.assertIn('loadMapRoads("Town04")', dash.text)
+        self.assertIn("Loading selected road network", dash.text)
+        self.assertIn('get("map") || "Town04"', dash.text)
+        self.assertIn("loadMapRoads(selectedMap)", dash.text)
 
         roads_res = self.client.get("/map_roads/Town04")
         self.assertEqual(roads_res.status_code, 200)
