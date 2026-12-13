@@ -200,11 +200,17 @@ class FusedControlDataset(Dataset):
 
 
 class FusedSteeringController:
-    def __init__(self, checkpoint, device="cpu"):
+    def __init__(self, checkpoint, device="cpu", expected_behavior="forward"):
         checkpoint = Path(checkpoint)
         if not checkpoint.is_file():
             raise FileNotFoundError(f"Fused steering checkpoint not found: {checkpoint}")
         saved = torch.load(checkpoint, map_location=device, weights_only=True)
+        behavior = saved.get("behavior", "forward")
+        if behavior != expected_behavior:
+            raise ValueError(
+                f"Checkpoint behavior is {behavior!r}, expected "
+                f"{expected_behavior!r}; forward and reverse models must stay separate"
+            )
         if saved.get("state_features") != list(STATE_FEATURES):
             raise ValueError(f"Unsupported state feature schema in {checkpoint}")
         self.device = torch.device(device)

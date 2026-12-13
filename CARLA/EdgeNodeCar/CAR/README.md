@@ -61,6 +61,13 @@ python live_demo.py --edge-nav-url http://<NODE2_IP>:8000
 
 With an active route, steering defaults to `nav_only`; the KITTI steering model does not receive lane-marking pixels or lane-boundary labels. Use `--edge-steer-mode blend` only for experiments until it is trained and validated on CARLA lane-following data.
 
+## Training lane-aware steering
+
+Use the manual demonstration collector and episode-held-out trainer in
+[`training/README.md`](../training/README.md). Forward and reverse demonstrations
+are recorded and trained separately; reverse checkpoints are not accepted by the
+live forward controller.
+
 ## Running Tests
 
 ```bash
