@@ -146,6 +146,28 @@
       text-align: center;
     }
 
+    .level-control {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .level-control[hidden] {
+      display: none;
+    }
+
+    .level-control select {
+      padding: 5px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      background: var(--surface);
+    }
+
     .controls {
       display: flex;
       gap: 8px;
@@ -228,6 +250,10 @@
 
     <div class="map-wrap">
       <canvas id="mapCanvas" width="560" height="560"></canvas>
+      <label id="roadLevelControl" class="level-control" hidden>
+        Overlapping road level
+        <select id="roadLevelSelect"></select>
+      </label>
       <div id="mapHint" class="hint">Loading Town04 road network...
       </div>
     </div>
@@ -242,13 +268,17 @@
   <script>
     const canvas = document.getElementById("mapCanvas");
     const ctx = canvas.getContext("2d");
+    const roadLevelControl = document.getElementById("roadLevelControl");
+    const roadLevelSelect = document.getElementById("roadLevelSelect");
 
     let loadedMap = null;
     let mapBounds = null;
     let mapRoads = [];
+    let roadPaths = [];
     let mapLoadRetryAt = 0;
     let latestState = null;
     let pendingDest = null;
+    let pendingLevelChoices = [];
 
     function getTransform() {
       if (!mapBounds) return null;
@@ -277,30 +307,87 @@
       ];
     }
 
+    function buildRoadPaths() {
+      const t = getTransform();
+      const heights = mapRoads.flatMap((seg) => [seg[0][2], seg[1][2]]);
+      const minHeight = Math.min(...heights);
+      const maxHeight = Math.max(...heights);
+      const binCount = 8;
+      roadPaths = Array.from({ length: binCount }, () => new Path2D());
+      for (const seg of mapRoads) {
+        const height = (seg[0][2] + seg[1][2]) / 2;
+        const ratio = (height - minHeight) / Math.max(1, maxHeight - minHeight);
+        const bin = Math.min(binCount - 1, Math.floor(ratio * binCount));
+        const [x1, y1] = worldToPx(seg[0][0], seg[0][1], t);
+        const [x2, y2] = worldToPx(seg[1][0], seg[1][1], t);
+        roadPaths[bin].moveTo(x1, y1);
+        roadPaths[bin].lineTo(x2, y2);
+      }
+    }
+
+    function roadLevelsNear(wx, wy) {
+      const candidates = [];
+      let nearestDistance = Infinity;
+      for (const seg of mapRoads) {
+        const [ax, ay, az] = seg[0];
+        const [bx, by, bz] = seg[1];
+        const dx = bx - ax, dy = by - ay;
+        const lengthSq = dx * dx + dy * dy;
+        const t = lengthSq === 0 ? 0 : Math.max(0, Math.min(1,
+          ((wx - ax) * dx + (wy - ay) * dy) / lengthSq));
+        const px = ax + t * dx, py = ay + t * dy;
+        const distance = Math.hypot(wx - px, wy - py);
+        nearestDistance = Math.min(nearestDistance, distance);
+        candidates.push({ distance, z: az + t * (bz - az) });
+      }
+      if (nearestDistance > 20) return [];
+
+      const levels = [];
+      for (const candidate of candidates) {
+        if (candidate.distance > nearestDistance + 2.5) continue;
+        let level = levels.find((item) => Math.abs(item.z - candidate.z) <= 1.5);
+        if (!level) {
+          level = { z: candidate.z, count: 0 };
+          levels.push(level);
+        }
+        level.z = (level.z * level.count + candidate.z) / (level.count + 1);
+        level.count += 1;
+      }
+      return levels.sort((a, b) => a.z - b.z);
+    }
+
     async function loadMapRoads(mapName) {
       try {
         const cleanName = mapName.replace(/\\/g, "/").split("/").pop();
         const res = await fetch(`/map_roads/${encodeURIComponent(cleanName)}`);
         if (!res.ok) throw new Error(`Map request failed (${res.status})`);
         const data = await res.json();
+        if (data.format_version !== 2) {
+          throw new Error("The road cache has no elevation data. Regenerate it from the live CARLA map.");
+        }
         if (!data.bounds || !Array.isArray(data.roads) || data.roads.length === 0) {
           throw new Error("The server returned an empty or invalid road map.");
         }
         if (data.roads_count !== data.roads.length) {
           throw new Error("The server returned an incomplete road map.");
         }
+        if (!data.roads.every((seg) => seg.length >= 2 && seg.every((point) => point.length >= 3))) {
+          throw new Error("The road map is missing elevation data.");
+        }
         loadedMap = mapName;
         mapLoadRetryAt = 0;
         mapBounds = data.bounds;
         mapRoads = data.roads;
+        buildRoadPaths();
         document.getElementById("mapHint").textContent =
-          `${cleanName} road network · ${mapRoads.length.toLocaleString()} segments · Start Node 1, then tap a destination`;
+          `${cleanName} road levels are color-coded · tap a road; choose a deck if roads overlap`;
         drawMap();
       } catch (e) {
         loadedMap = null;
         mapLoadRetryAt = Date.now() + 5000;
         mapBounds = null;
         mapRoads = [];
+        roadPaths = [];
         document.getElementById("mapHint").textContent = `Map unavailable: ${e.message}`;
         document.getElementById("toast").textContent = "Could not load the road network from the Edge Node.";
         drawMap();
@@ -318,24 +405,19 @@
         return;
       }
 
-      // Road casing (subtle border)
       ctx.lineCap = "round";
-      ctx.strokeStyle = "#cbd2dc";
+      ctx.lineJoin = "round";
       ctx.lineWidth = 6;
-      ctx.beginPath();
-      for (const seg of mapRoads) {
-        if (!seg || seg.length < 2) continue;
-        const [x1, y1] = worldToPx(seg[0][0], seg[0][1], t);
-        const [x2, y2] = worldToPx(seg[1][0], seg[1][1], t);
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
+      ctx.strokeStyle = "#cbd2dc";
+      for (const path of roadPaths) {
+        ctx.stroke(path);
       }
-      ctx.stroke();
-
-      // Road surface (clean white)
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 4;
-      ctx.stroke();
+      ctx.lineWidth = 3.5;
+      for (let i = 0; i < roadPaths.length; i++) {
+        const hue = 220 - (i / Math.max(1, roadPaths.length - 1)) * 100;
+        ctx.strokeStyle = `hsl(${hue}, 72%, 56%)`;
+        ctx.stroke(roadPaths[i]);
+      }
 
       if (!latestState || !latestState.active) return;
 
@@ -442,6 +524,8 @@
 
     function clearPending() {
       pendingDest = null;
+      pendingLevelChoices = [];
+      roadLevelControl.hidden = true;
       const btn = document.getElementById("confirmBtn");
       btn.disabled = true;
       btn.textContent = "Confirm Destination & Start Car";
@@ -454,6 +538,16 @@
       await sendDestination(coords);
     }
 
+    roadLevelSelect.addEventListener("change", () => {
+      if (!pendingDest || !pendingLevelChoices.length) return;
+      const selected = pendingLevelChoices[Number(roadLevelSelect.value)];
+      if (!selected) return;
+      pendingDest[2] = selected.z;
+      document.getElementById("toast").textContent =
+        `Selected road elevation ${selected.z.toFixed(1)} m. Confirm to route on this level.`;
+      drawMap();
+    });
+
     canvas.addEventListener("click", (ev) => {
       const t = getTransform();
       if (!t) return;
@@ -461,11 +555,41 @@
       const px = (ev.clientX - rect.left) * (canvas.width / rect.width);
       const py = (ev.clientY - rect.top) * (canvas.height / rect.height);
       const [wx, wy] = pxToWorld(px, py, t);
-      pendingDest = [wx, wy];
+      pendingLevelChoices = roadLevelsNear(wx, wy);
+      if (!pendingLevelChoices.length) {
+        clearPending();
+        document.getElementById("toast").textContent =
+          "Select a point within 20 m of a mapped road.";
+        return;
+      }
+
+      const vehicleZ = latestState && Number.isFinite(latestState.z)
+        ? latestState.z
+        : pendingLevelChoices[0].z;
+      let selectedIndex = 0;
+      for (let i = 1; i < pendingLevelChoices.length; i++) {
+        if (Math.abs(pendingLevelChoices[i].z - vehicleZ) <
+            Math.abs(pendingLevelChoices[selectedIndex].z - vehicleZ)) {
+          selectedIndex = i;
+        }
+      }
+      pendingDest = [wx, wy, pendingLevelChoices[selectedIndex].z];
+      roadLevelSelect.innerHTML = "";
+      pendingLevelChoices.forEach((level, index) => {
+        const option = document.createElement("option");
+        option.value = String(index);
+        option.textContent = `Level ${index + 1} · ${level.z.toFixed(1)} m`;
+        roadLevelSelect.appendChild(option);
+      });
+      roadLevelSelect.value = String(selectedIndex);
+      roadLevelControl.hidden = pendingLevelChoices.length < 2;
       const btn = document.getElementById("confirmBtn");
       btn.disabled = false;
-      btn.textContent = `Confirm (${wx.toFixed(0)}, ${wy.toFixed(0)}) & Start Car`;
-      document.getElementById("toast").textContent = `Selected (${wx.toFixed(1)}, ${wy.toFixed(1)}) — click Confirm Destination & Start Car.`;
+      btn.textContent = `Confirm Destination & Start Car`;
+      document.getElementById("toast").textContent =
+        pendingLevelChoices.length > 1
+          ? `Multiple road levels here. Confirm the selected level or choose another above.`
+          : `Selected road at elevation ${pendingDest[2].toFixed(1)} m. Confirm destination to start.`;
       drawMap();
     });
 
@@ -487,7 +611,7 @@
           }
           if (loadedMap === data.map_name) {
             document.getElementById("mapHint").textContent =
-              `${data.map_name} · ${mapRoads.length.toLocaleString()} road segments · Tap to choose destination`;
+              `${data.map_name} · road heights are color-coded · choose a level where roads overlap`;
           }
           const algo = data.algorithm || "Exact Weighted Dijkstra";
           const ms = data.solver_stats && data.solver_stats.solve_time_ms !== undefined ? ` · ${data.solver_stats.solve_time_ms}ms` : "";

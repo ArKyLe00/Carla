@@ -46,10 +46,11 @@ class TestMinimapMapSelection(unittest.TestCase):
     def test_route_markers_are_selected_from_interior_road_points(self):
         cache = {
             "map": "Town01",
+            "format_version": 2,
             "bounds": {"min_x": -100, "max_x": 100, "min_y": -100, "max_y": 100},
             "roads": [
-                [[-80, 0], [0, 0], [80, 0]],
-                [[0, -80], [0, 80]],
+                [[-80, 0, 0], [0, 0, 0], [80, 0, 0]],
+                [[0, -80, 0], [0, 80, 0]],
             ],
         }
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -62,7 +63,7 @@ class TestMinimapMapSelection(unittest.TestCase):
                 road_cache_path=cache_path,
             )
 
-        self.assertEqual(minimap.start_location, (0, 0))
+        self.assertEqual(minimap.start_location, (0.0, 0.0, 0.0))
         self.assertNotEqual(minimap.start_location, minimap.destination_location)
         for marker in (minimap.start_location, minimap.destination_location):
             self.assertTrue(
@@ -77,8 +78,9 @@ class TestMinimapMapSelection(unittest.TestCase):
     def test_wrong_map_cache_is_rejected(self):
         cache = {
             "map": "Town03",
+            "format_version": 2,
             "bounds": {"min_x": -10, "max_x": 10, "min_y": -10, "max_y": 10},
-            "roads": [[[-5, 0], [5, 0]]],
+            "roads": [[[-5, 0, 0], [5, 0, 0]]],
         }
         with tempfile.TemporaryDirectory() as temp_dir:
             cache_path = os.path.join(temp_dir, "wrong_map.json")

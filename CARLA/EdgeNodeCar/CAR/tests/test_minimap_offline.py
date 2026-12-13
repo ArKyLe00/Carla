@@ -64,7 +64,7 @@ class TestMinimapCoordinateTransformation(unittest.TestCase):
             self.minimap.start_location,
             self.minimap.destination_location,
         ):
-            px, py = self.minimap.world_to_pixel(*marker)
+            px, py = self.minimap.world_to_pixel(*marker[:2])
             self.assertGreater(px, 0)
             self.assertLess(px, size - 1)
             self.assertGreater(py, 0)
@@ -143,6 +143,7 @@ class TestRoadCacheData(unittest.TestCase):
         with open(DEFAULT_ROAD_CACHE_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
         self.assertEqual(data.get("map"), "Town04")
+        self.assertEqual(data.get("format_version"), 2)
         bounds = data.get("bounds", {})
         self.assertIn("min_x", bounds)
         self.assertIn("max_x", bounds)
@@ -154,7 +155,7 @@ class TestRoadCacheData(unittest.TestCase):
         for poly in roads:
             self.assertGreaterEqual(len(poly), 2, "Each road polyline must have >= 2 points")
             for pt in poly:
-                self.assertEqual(len(pt), 2, "Point must have X and Y coordinates")
+                self.assertEqual(len(pt), 3, "Point must have X, Y, and Z coordinates")
 
 
 class TestDeterministicPlacementAlgorithm(unittest.TestCase):

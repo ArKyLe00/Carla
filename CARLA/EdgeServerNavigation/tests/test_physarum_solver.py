@@ -3,6 +3,7 @@
 import math
 import json
 import unittest
+from collections import defaultdict
 
 import networkx as nx
 
@@ -103,6 +104,8 @@ class TestDynamicPhysarumSolver(unittest.TestCase):
         self.assertGreater(graph.graph["connector_edges"], 0)
         for start, end, edge in graph.edges(data=True):
             self.assertAlmostEqual(edge["weight"], math.dist(start, end), places=6)
+            if edge.get("connector"):
+                self.assertLessEqual(abs(start[2] - end[2]), 0.25)
         exact_len = nx.shortest_path_length(
             graph,
             source=plan1.start_location,
@@ -120,6 +123,36 @@ class TestDynamicPhysarumSolver(unittest.TestCase):
         assert diag2 is not None
         self.assertTrue(diag2["optimal"])
         self.assertLess(plan2.total_distance_m, plan1.total_distance_m)
+
+    def test_stacked_roads_snap_to_the_selected_elevation(self):
+        router = OfflineCacheRouter()
+        graph, _ = router._load_map_graph("Town04")
+        cells = defaultdict(list)
+        for node in graph:
+            cell = (round(node[0] / 2.0) * 2.0, round(node[1] / 2.0) * 2.0)
+            cells[cell].append(node)
+
+        stacked = next(
+            (a, b)
+            for points in cells.values()
+            for a in points
+            for b in points
+            if a < b and abs(a[2] - b[2]) > 3.0
+        )
+        lower, upper = sorted(stacked, key=lambda point: point[2])
+        self.assertFalse(graph.has_edge(lower, upper))
+
+        plan = router.plan_route(
+            "Town04",
+            origin=lower,
+            destination=upper,
+            origin_heading=0.0,
+        )
+
+        self.assertTrue(plan.success, plan.error_message)
+        self.assertAlmostEqual(plan.start_location[2], lower[2], delta=0.5)
+        self.assertAlmostEqual(plan.destination_location[2], upper[2], delta=0.5)
+        self.assertGreater(len(plan.waypoints), 1)
 
 
 if __name__ == "__main__":

@@ -140,6 +140,37 @@ class TestRouterAndFollower(unittest.TestCase):
         self.assertEqual(throttle, 0.0)
         self.assertEqual(brake, 1.0)
 
+    def test_arrival_requires_the_destination_elevation(self):
+        elevated_plan = RoutePlan(
+            success=True,
+            total_distance_m=100.0,
+            waypoints=self.straight_waypoints,
+            road_options=self.road_options,
+            polyline_2d=self.polyline_2d,
+            start_location=(0.0, 0.0, 0.0),
+            destination_location=(100.0, 0.0, 10.0),
+        )
+        follower = RouteFollower(target_speed_kmh=25.0, arrival_radius_m=2.5)
+        follower.set_route(elevated_plan)
+
+        follower.step(
+            current_x=100.0,
+            current_y=0.0,
+            current_z=0.0,
+            current_yaw_deg=0.0,
+            speed_kmh=0.0,
+        )
+        self.assertEqual(follower.state, NavigationState.FOLLOWING)
+
+        follower.step(
+            current_x=100.0,
+            current_y=0.0,
+            current_z=9.5,
+            current_yaw_deg=0.0,
+            speed_kmh=0.0,
+        )
+        self.assertEqual(follower.state, NavigationState.ARRIVED)
+
     def test_lateral_steering_correction(self):
         follower = RouteFollower(target_speed_kmh=30.0)
         follower.set_route(self.straight_plan)

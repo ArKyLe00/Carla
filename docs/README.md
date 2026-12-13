@@ -29,6 +29,26 @@ Choose an option from the menu:
 The Edge Node listens on `127.0.0.1` and uses an automatically selected port, excluding the driving client's default CARLA RPC and Traffic Manager ports. For combined mode, the launcher passes the selected Edge Node URL to the driving client.
 The launcher suppresses routine Uvicorn HTTP access logs while leaving startup and error messages visible.
 
+## Elevation-aware routing and obstacle safety
+
+Town04 road caches use format version 2 and store XYZ coordinates. The router only
+connects nearby road endpoints when their elevations also match, so an overpass
+does not become a false junction. The dashboard color-codes road heights and
+offers a level selector when a destination click overlaps multiple decks.
+
+Both `CARLA/EdgeNodeCar/CAR/config/town04_roads_cache.json` and
+`CARLA/EdgeServerNavigation/config/town04_roads_cache.json` must contain the same
+version-2 cache. Regenerate the driving client's cache from a running Town04
+CARLA server with `live_demo.py --refresh-map-cache`, then copy that cache to the
+Edge Server config directory. Old XY-only caches are rejected rather than used
+for potentially incorrect routing.
+
+The driving client indexes CARLA's fixed environment obstacles and combines
+them with nearby vehicles, pedestrians, and props for a speed-dependent
+emergency-braking check. This is a conservative safety aid, not a guarantee
+against collisions; use a controlled simulation and keep CARLA's collision
+sensor enabled.
+
 You can also select an option directly:
 
 ```powershell

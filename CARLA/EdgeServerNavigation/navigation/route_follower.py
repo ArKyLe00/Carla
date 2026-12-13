@@ -42,7 +42,7 @@ class RouteFollower:
         self.route_plan = None
         self.waypoints: List[Any] = []
         self.polyline_2d: List[Tuple[float, float]] = []
-        self.destination: Optional[Tuple[float, float]] = None
+        self.destination: Optional[Tuple[float, ...]] = None
         self.destination_z: Optional[float] = None
 
         self.current_index: int = 0

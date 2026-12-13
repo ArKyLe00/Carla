@@ -292,6 +292,11 @@ class OfflineCacheRouter:
             data = json.load(f)
 
         roads = data.get("roads", [])
+        if data.get("format_version") != 2:
+            raise ValueError(
+                f"Road cache for '{map_name}' is not elevation-aware; "
+                "regenerate it from the live CARLA map"
+            )
         if not isinstance(roads, list) or not roads:
             raise ValueError(f"Road cache for '{map_name}' has no road segments")
         if data.get("roads_count") not in (None, len(roads)):
@@ -304,7 +309,7 @@ class OfflineCacheRouter:
             "map_name": map_name,
             "bounds": self._validated_bounds(data.get("bounds"), map_name),
             "roads_count": len(roads),
-            "format_version": data["format_version"],
+            "format_version": 2,
             "roads": roads,
         }
 

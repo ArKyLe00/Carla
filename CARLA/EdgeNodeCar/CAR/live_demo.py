@@ -9,6 +9,7 @@ import threading
 import time
 import traceback
 from datetime import datetime
+from types import SimpleNamespace
 
 try:
     import numpy as np
@@ -28,6 +29,8 @@ DETECTION_CLASSES = [0, 1, 2, 3, 5, 7]
 LEAD_CLASSES = {2, 3, 5, 7}
 OBSTACLE_STOP_DISTANCE_M = 5.0
 OBSTACLE_CLEAR_DISTANCE_M = 6.0
+BRAKING_DECELERATION_MPS2 = 5.0
+REACTION_TIME_S = 1.0
 
 
 class YoloWorker:
@@ -186,6 +189,85 @@ def chase_camera_transform(carla):
     )
 
 
+class _EnvironmentObstacle:
+    def __init__(self, environment_object):
+        self.id = ("environment", environment_object.id)
+        self.bounding_box = environment_object.bounding_box
+        self._transform = SimpleNamespace(
+            location=self.bounding_box.location,
+            rotation=self.bounding_box.rotation,
+        )
+        self.is_static_environment = True
+
+    def get_transform(self):
+        return self._transform
+
+
+class StaticObstacleIndex:
+    CELL_SIZE_M = 20.0
+    LABELS = (
+        "Buildings",
+        "Fences",
+        "GuardRail",
+        "Poles",
+        "Static",
+        "TrafficSigns",
+        "Walls",
+    )
+
+    def __init__(self, world, carla):
+        get_objects = getattr(world, "get_environment_objects", None)
+        if get_objects is None:
+            raise RuntimeError(
+                "This safety mode requires CARLA's environment-object API to "
+                "detect fixed map obstacles."
+            )
+
+        obstacles = {}
+        for label_name in self.LABELS:
+            label = getattr(carla.CityObjectLabel, label_name, None)
+            if label is None:
+                raise RuntimeError(
+                    f"CARLA does not provide the {label_name} environment-object label."
+                )
+            for item in get_objects(label):
+                obstacles[item.id] = _EnvironmentObstacle(item)
+
+        self.obstacle_count = len(obstacles)
+        self._cells = {}
+        for obstacle in obstacles.values():
+            box = obstacle.bounding_box
+            yaw = math.radians(obstacle.get_transform().rotation.yaw)
+            half_x = (
+                abs(math.cos(yaw)) * abs(box.extent.x)
+                + abs(math.sin(yaw)) * abs(box.extent.y)
+            )
+            half_y = (
+                abs(math.sin(yaw)) * abs(box.extent.x)
+                + abs(math.cos(yaw)) * abs(box.extent.y)
+            )
+            center = box.location
+            min_cell_x = math.floor((center.x - half_x) / self.CELL_SIZE_M)
+            max_cell_x = math.floor((center.x + half_x) / self.CELL_SIZE_M)
+            min_cell_y = math.floor((center.y - half_y) / self.CELL_SIZE_M)
+            max_cell_y = math.floor((center.y + half_y) / self.CELL_SIZE_M)
+            for cell_x in range(min_cell_x, max_cell_x + 1):
+                for cell_y in range(min_cell_y, max_cell_y + 1):
+                    self._cells.setdefault((cell_x, cell_y), []).append(obstacle)
+
+    def nearby(self, x, y, radius_m):
+        min_cell_x = math.floor((x - radius_m) / self.CELL_SIZE_M)
+        max_cell_x = math.floor((x + radius_m) / self.CELL_SIZE_M)
+        min_cell_y = math.floor((y - radius_m) / self.CELL_SIZE_M)
+        max_cell_y = math.floor((y + radius_m) / self.CELL_SIZE_M)
+        candidates = {}
+        for cell_x in range(min_cell_x, max_cell_x + 1):
+            for cell_y in range(min_cell_y, max_cell_y + 1):
+                for obstacle in self._cells.get((cell_x, cell_y), ()):
+                    candidates[obstacle.id] = obstacle
+        return list(candidates.values())
+
+
 def nearest_obstacle_distance(ego, actors):
     ego_transform = ego.get_transform()
     ego_box = ego.bounding_box
@@ -210,10 +292,12 @@ def nearest_obstacle_distance(ego, actors):
         cos_relative = abs(math.cos(relative_yaw))
         sin_relative = abs(math.sin(relative_yaw))
         actor_forward_extent = (
-            cos_relative * actor_box.extent.x + sin_relative * actor_box.extent.y
+            cos_relative * abs(actor_box.extent.x)
+            + sin_relative * abs(actor_box.extent.y)
         )
         actor_lateral_extent = (
-            sin_relative * actor_box.extent.x + cos_relative * actor_box.extent.y
+            sin_relative * abs(actor_box.extent.x)
+            + cos_relative * abs(actor_box.extent.y)
         )
         # Safety spot is only for the front and front-sides; back/rear are not needed for failsafe
         actor_front_x = forward + actor_forward_extent
@@ -234,8 +318,11 @@ def nearest_obstacle_distance(ego, actors):
             0.0, abs(lateral) - ego_box.extent.y - actor_lateral_extent
         )
         vertical_gap = max(
-            0.0, abs(dz) - ego_box.extent.z - actor_box.extent.z
+            0.0, abs(dz) - abs(ego_box.extent.z) - abs(actor_box.extent.z)
         )
+        if getattr(actor, "is_static_environment", False):
+            if lateral_gap > 0.35 or vertical_gap > 0.25:
+                continue
         distance = math.sqrt(
             forward_gap**2 + lateral_gap**2 + vertical_gap**2
         )
@@ -245,10 +332,25 @@ def nearest_obstacle_distance(ego, actors):
     return nearest
 
 
-def should_apply_emergency_brake(active, obstacle_distance):
+def required_braking_distance(speed_kmh):
+    speed_mps = max(0.0, float(speed_kmh)) / 3.6
+    return max(
+        OBSTACLE_STOP_DISTANCE_M,
+        speed_mps * REACTION_TIME_S
+        + speed_mps**2 / (2.0 * BRAKING_DECELERATION_MPS2)
+        + 2.0,
+    )
+
+
+def should_apply_emergency_brake(active, obstacle_distance, speed_kmh=0.0):
     if obstacle_distance is None:
         return False
-    limit = OBSTACLE_CLEAR_DISTANCE_M if active else OBSTACLE_STOP_DISTANCE_M
+    stopping_distance = required_braking_distance(speed_kmh)
+    limit = (
+        max(OBSTACLE_CLEAR_DISTANCE_M, stopping_distance + 1.0)
+        if active
+        else stopping_distance
+    )
     return obstacle_distance <= limit
 
 
@@ -337,6 +439,7 @@ def main():
 
     client = world = tm = ego = None
     original_settings = None
+    static_obstacle_index = None
     sensors, actors = [], []
     camera_queue = queue.Queue(maxsize=1)
     writer = telemetry = None
@@ -371,6 +474,10 @@ def main():
         active_map_short = world.get_map().name.replace("\\", "/").rstrip("/").split("/")[-1].lower()
         if active_map_short not in ("town04", "town04_opt"):
             world = client.load_world(requested_town)
+        static_obstacle_index = StaticObstacleIndex(world, carla)
+        print(
+            f"[safety] Indexed {static_obstacle_index.obstacle_count} fixed map obstacles."
+        )
         spawn_points = world.get_map().get_spawn_points()
         original_settings = world.get_settings()
         settings = world.get_settings()
@@ -642,16 +749,23 @@ def main():
                 yolo_classes = np.empty((0,), dtype=int)
 
             lead = find_lead(yolo_boxes, yolo_classes, frame.shape[1], frame.shape[0])
+            speed = speed_kmh(ego)
+            location = ego.get_location()
             world_actors = world.get_actors()
             obstacle_actors = (
                 list(world_actors.filter("vehicle.*"))
                 + list(world_actors.filter("walker.pedestrian.*"))
                 + list(world_actors.filter("static.prop.*"))
+                + static_obstacle_index.nearby(
+                    location.x,
+                    location.y,
+                    required_braking_distance(speed) + 10.0,
+                )
             )
             obstacle_distance = nearest_obstacle_distance(ego, obstacle_actors)
             was_failsafe_active = failsafe_active
             failsafe_active = should_apply_emergency_brake(
-                failsafe_active, obstacle_distance
+                failsafe_active, obstacle_distance, speed
             )
             if failsafe_active and not was_failsafe_active:
                 if state["auto"]:
@@ -674,8 +788,6 @@ def main():
                 print(f"[traffic-light] {traffic_light_state}")
                 last_traffic_light_state = traffic_light_state
 
-            speed = speed_kmh(ego)
-            location = ego.get_location()
             if previous_location is not None:
                 step_distance = location.distance(previous_location)
                 distance += step_distance

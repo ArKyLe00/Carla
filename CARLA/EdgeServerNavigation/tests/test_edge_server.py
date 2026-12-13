@@ -41,7 +41,7 @@ class TestEdgeNavigationServer(unittest.TestCase):
         self.assertEqual(data["solver_stats"]["algorithm"], "Exact Weighted Dijkstra")
         self.assertGreater(data["waypoint_count"], 20)
         self.assertGreater(data["total_distance_m"], 50.0)
-        self.assertEqual(len(data["waypoints"][0]), 3)  # [x, y, yaw]
+        self.assertEqual(len(data["waypoints"][0]), 4)  # [x, y, z, yaw]
         self.assertEqual(len(data["maneuvers"]), data["waypoint_count"])
 
     def test_plan_route_custom_destination_and_step_streaming(self):
@@ -51,6 +51,7 @@ class TestEdgeNavigationServer(unittest.TestCase):
             json={
                 "map_name": "Town04",
                 "origin": [-10.0, 0.0, 0.0],
+                "origin_z": 0.0,
                 "destination": [200.0, 150.0],
             },
         )
@@ -70,7 +71,8 @@ class TestEdgeNavigationServer(unittest.TestCase):
                 "route_id": route_id,
                 "x": w0[0],
                 "y": w0[1],
-                "yaw_deg": w0[2],
+                "z": w0[2],
+                "yaw_deg": w0[3],
                 "speed_kmh": 15.0,
             },
         )
@@ -88,7 +90,8 @@ class TestEdgeNavigationServer(unittest.TestCase):
                 "route_id": route_id,
                 "x": w0[0],
                 "y": w0[1],
-                "yaw_deg": w0[2],
+                "z": w0[2],
+                "yaw_deg": w0[3],
                 "speed_kmh": 10.0,
                 "failsafe_blocked": True,
             },
@@ -107,6 +110,7 @@ class TestEdgeNavigationServer(unittest.TestCase):
                 "route_id": route_id,
                 "x": dest[0],
                 "y": dest[1],
+                "z": dest[2],
                 "yaw_deg": 0.0,
                 "speed_kmh": 0.5,
                 "failsafe_blocked": False,
@@ -135,6 +139,7 @@ class TestEdgeNavigationServer(unittest.TestCase):
         with open(router.config_dir / "town04_roads_cache.json", "r", encoding="utf-8") as cache_file:
             cached_roads = json.load(cache_file)["roads"]
         self.assertEqual(payload["roads_count"], len(cached_roads))
+        self.assertEqual(payload["format_version"], 2)
         self.assertEqual(payload["roads"], cached_roads)
 
         carla_path_res = self.client.get("/map_roads/Carla/Maps/Town04_Opt")
@@ -166,7 +171,14 @@ class TestEdgeNavigationServer(unittest.TestCase):
         # Next /navigation/step automatically pushes new_waypoints + new_destination to Node 1
         step_res = self.client.post(
             "/navigation/step",
-            json={"route_id": route_id, "x": 0.0, "y": 0.0, "yaw_deg": 0.0, "speed_kmh": 15.0},
+            json={
+                "route_id": route_id,
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0,
+                "yaw_deg": 0.0,
+                "speed_kmh": 15.0,
+            },
         )
         self.assertEqual(step_res.status_code, 200)
         s = step_res.json()
@@ -181,6 +193,7 @@ class TestEdgeNavigationServer(unittest.TestCase):
         # Random Road Destination button must be removed from dashboard
         self.assertNotIn("Random Road Destination", dash.text)
         self.assertIn("Confirm Destination & Start Car", dash.text)
+        self.assertIn("roadLevelSelect", dash.text)
 
     def test_fixed_start_wait_then_confirm_starts_car(self):
         # 1. Node 1 spawns at fixed start and waits for user destination
@@ -196,7 +209,7 @@ class TestEdgeNavigationServer(unittest.TestCase):
         # 2. While awaiting destination, car holds full brake
         wait_step = self.client.post(
             "/navigation/step",
-            json={"route_id": route_id, "x": 0.0, "y": 0.0, "yaw_deg": 0.0, "speed_kmh": 0.0},
+            json={"route_id": route_id, "x": 0.0, "y": 0.0, "z": 0.0, "yaw_deg": 0.0, "speed_kmh": 0.0},
         )
         self.assertEqual(wait_step.status_code, 200)
         ws = wait_step.json()
@@ -207,7 +220,7 @@ class TestEdgeNavigationServer(unittest.TestCase):
         # 3. User selects & confirms ending point on /dashboard -> car starts
         conf = self.client.post(
             "/set_destination",
-            json={"route_id": route_id, "destination": [200.0, 150.0]},
+            json={"route_id": route_id, "destination": [200.0, 150.0, 0.0]},
         )
         self.assertEqual(conf.status_code, 200)
         self.assertGreater(conf.json()["waypoint_count"], 10)

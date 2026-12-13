@@ -2,8 +2,10 @@ import unittest
 from types import SimpleNamespace
 
 from CARLA.EdgeNodeCar.CAR.live_demo import (
+    StaticObstacleIndex,
     chase_camera_transform,
     nearest_obstacle_distance,
+    required_braking_distance,
     should_apply_emergency_brake,
     traffic_light_status,
 )
@@ -87,6 +89,50 @@ class TestLiveDemoSafety(unittest.TestCase):
         self.assertTrue(should_apply_emergency_brake(True, 5.8))
         self.assertFalse(should_apply_emergency_brake(True, 6.01))
         self.assertFalse(should_apply_emergency_brake(True, None))
+        self.assertGreater(required_braking_distance(36.0), required_braking_distance(0.0))
+        self.assertTrue(should_apply_emergency_brake(False, 15.0, speed_kmh=36.0))
+        self.assertFalse(should_apply_emergency_brake(False, 23.0, speed_kmh=36.0))
+
+    def test_static_environment_index_finds_nearby_map_obstacles(self):
+        bounds = SimpleNamespace(
+            location=SimpleNamespace(x=10.0, y=0.0, z=1.0),
+            extent=SimpleNamespace(x=0.5, y=0.2, z=1.0),
+            rotation=SimpleNamespace(yaw=0.0),
+        )
+        guardrail = SimpleNamespace(id=12, bounding_box=bounds)
+        labels = SimpleNamespace(
+            **{name: name for name in StaticObstacleIndex.LABELS}
+        )
+        world = SimpleNamespace(
+            get_environment_objects=lambda label: [guardrail] if label == "GuardRail" else []
+        )
+
+        index = StaticObstacleIndex(world, SimpleNamespace(CityObjectLabel=labels))
+
+        self.assertEqual(index.obstacle_count, 1)
+        self.assertEqual(len(index.nearby(0.0, 0.0, 15.0)), 1)
+        self.assertEqual(index.nearby(100.0, 100.0, 5.0), [])
+
+    def test_static_obstacle_braking_ignores_overhead_and_adjacent_geometry(self):
+        ego = FakeActor(1, 0.0)
+        overhead = FakeActor(2, 4.0, z=4.0, extent=(2.0, 1.0, 0.5))
+        overhead.is_static_environment = True
+        adjacent = FakeActor(3, 4.0, y=3.0, extent=(1.0, 0.2, 1.0))
+        adjacent.is_static_environment = True
+        frontal = FakeActor(4, 8.0, extent=(0.5, 0.5, 1.0))
+        frontal.is_static_environment = True
+
+        self.assertAlmostEqual(
+            nearest_obstacle_distance(ego, [ego, overhead, adjacent, frontal]),
+            5.5,
+        )
+
+    def test_static_obstacle_braking_uses_absolute_environment_extents(self):
+        ego = FakeActor(1, 0.0)
+        obstacle = FakeActor(2, 8.0, extent=(-2.0, -1.0, -1.0))
+        obstacle.is_static_environment = True
+
+        self.assertAlmostEqual(nearest_obstacle_distance(ego, [ego, obstacle]), 4.0)
 
     def test_traffic_light_status_is_normalized_for_hud(self):
         vehicle = FakeActor(1, 0.0)
