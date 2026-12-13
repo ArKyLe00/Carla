@@ -565,7 +565,9 @@ class Minimap:
 
             # Ensure Destination and Start markers remain crisp on top of the route line
             marker_radius = max(3, int(round(self.size * 0.016)))
-            px_dst, py_dst = self.world_to_pixel(*self.destination_location)
+            px_dst, py_dst = self.world_to_pixel(
+                self.destination_location[0], self.destination_location[1]
+            )
             cv2.circle(img, (px_dst, py_dst), marker_radius + 1, COLOR_MARKER_BORDER, -1, lineType=cv2.LINE_AA)
             cv2.circle(img, (px_dst, py_dst), marker_radius, COLOR_DESTINATION, -1, lineType=cv2.LINE_AA)
 

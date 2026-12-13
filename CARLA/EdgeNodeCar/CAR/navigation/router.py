@@ -1,7 +1,7 @@
-"""Road Graph Router and Route Planning Adapter (Dynamic Physarum Solver).
+"""Road Graph Router and Route Planning Adapter (forward-only weighted routing).
 
 Computes adaptive road routes from the vehicle's current position to a selected
-destination using the Dynamic Physarum Solver (slime mold algorithm) over road
+destination using weighted Dijkstra over directed road
 topology caches, with zero dependency on CARLA's A* GlobalRoutePlanner.
 """
 
@@ -28,7 +28,7 @@ class RoutePlan:
 
 
 class RoadRouter:
-    """Local fallback road router powered by Dynamic Physarum Solver."""
+    """Local fallback road router preserving road-cache driving direction."""
 
     def __init__(self, world_map: Any = None, resolution_m: float = 2.0):
         from CARLA.EdgeNodeCar.CAR.navigation.offline_router import OfflineCacheRouter
@@ -55,7 +55,7 @@ class RoadRouter:
         destination: Tuple[float, ...] | Any,
         origin_heading: Optional[float] = None,
     ) -> RoutePlan:
-        """Calculates an adaptive road route between origin and destination."""
+        """Calculates a forward-only road route between origin and destination."""
         return self._offline_router.plan_route(
             map_name=self.map_name,
             origin=self._to_xyz(origin),

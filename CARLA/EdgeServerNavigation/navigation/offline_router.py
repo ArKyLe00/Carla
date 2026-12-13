@@ -1,4 +1,4 @@
-"""Offline Road-Cache Router for Edge Node 2 (Exact Weighted Dijkstra).
+"""Offline Road-Cache Router for Edge Node 2 (forward-only weighted routing).
 
 Reconstructs a connected graph from config/*_roads_cache.json on demand,
 preserving source coordinates and charging explicit distances for graph connectors.
@@ -21,7 +21,8 @@ from navigation.physarum_solver import DynamicObstacle
 from navigation.router import RoutePlan
 
 DEFAULT_CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
-ROUTING_ALGORITHM = "Exact Weighted Dijkstra"
+ROUTING_ALGORITHM = "Forward-Only Weighted Dijkstra"
+MAX_CONNECTOR_TURN_DEG = 105.0
 
 
 @dataclass
@@ -112,7 +113,7 @@ class OfflineCacheRouter:
         self.config_dir = Path(config_dir) if config_dir else DEFAULT_CONFIG_DIR
         self.snap_grid_m = max(0.5, float(snap_grid_m))
         self._cached_map_key: Optional[str] = None
-        self._cached_graph: Optional[nx.Graph] = None
+        self._cached_graph: Optional[nx.DiGraph] = None
         self._cached_bounds: Dict[str, float] = {}
         self._pending_obstacles: Dict[str, DynamicObstacle] = {}
         self.last_diagnostics: Optional[Dict[str, Any]] = None
@@ -156,7 +157,7 @@ class OfflineCacheRouter:
             return ["Town04"]
         return []
 
-    def _load_map_graph(self, map_name: str) -> Tuple[nx.Graph, Dict[str, float]]:
+    def _load_map_graph(self, map_name: str) -> Tuple[nx.DiGraph, Dict[str, float]]:
         key = self.normalize_map_key(map_name)
         if (
             self._cached_map_key == key
@@ -189,11 +190,12 @@ class OfflineCacheRouter:
             )
         bounds = self._validated_bounds(data.get("bounds"), map_name)
 
-        graph = nx.Graph()
+        graph = nx.DiGraph()
         grid = self.snap_grid_m
-        cell_points: Dict[
-            Tuple[float, float], set[Tuple[float, float, float]]
-        ] = defaultdict(set)
+        cell_starts: Dict[Tuple[float, float], set[Tuple[float, float, float]]] = defaultdict(set)
+        cell_ends: Dict[Tuple[float, float], set[Tuple[float, float, float]]] = defaultdict(set)
+        incoming_headings: Dict[Tuple[float, float, float], List[float]] = defaultdict(list)
+        outgoing_headings: Dict[Tuple[float, float, float], List[float]] = defaultdict(list)
         for index, seg in enumerate(roads):
             if not isinstance(seg, (list, tuple)) or len(seg) < 2:
                 raise ValueError(f"Road cache segment {index} is malformed")
@@ -211,12 +213,18 @@ class OfflineCacheRouter:
                 raise ValueError(f"Road cache segment {index} has non-finite coordinates")
             if n1 != n2:
                 graph.add_edge(n1, n2, weight=math.dist(n1, n2))
-                cell_points[(_snap(n1[0], grid), _snap(n1[1], grid))].add(n1)
-                cell_points[(_snap(n2[0], grid), _snap(n2[1], grid))].add(n2)
+                start_cell = (_snap(n1[0], grid), _snap(n1[1], grid))
+                end_cell = (_snap(n2[0], grid), _snap(n2[1], grid))
+                cell_starts[start_cell].add(n1)
+                cell_ends[end_cell].add(n2)
+                heading = math.atan2(n2[1] - n1[1], n2[0] - n1[0])
+                outgoing_headings[n1].append(heading)
+                incoming_headings[n2].append(heading)
 
         connector_edges = 0
-        for cell, points in cell_points.items():
-            remaining = set(points)
+        max_connector_distance = math.sqrt(2.0) * grid + 1e-6
+        for cell in cell_starts.keys() | cell_ends.keys():
+            remaining = cell_starts[cell] | cell_ends[cell]
             while remaining:
                 seed = min(remaining)
                 level_points = {
@@ -224,26 +232,38 @@ class OfflineCacheRouter:
                     if abs(point[2] - seed[2]) <= 0.25
                 }
                 remaining.difference_update(level_points)
-                if len(level_points) < 2:
-                    continue
-                anchor = min(level_points, key=lambda point: (math.dist(point[:2], cell), point))
-                for point in sorted(level_points):
-                    if point == anchor or graph.has_edge(anchor, point):
-                        continue
-                    graph.add_edge(
-                        anchor,
-                        point,
-                        weight=math.dist(anchor, point),
-                        connector=True,
-                    )
-                    connector_edges += 1
+                incoming = cell_ends[cell] & level_points
+                outgoing = cell_starts[cell] & level_points
+                for start in sorted(incoming):
+                    for end in sorted(outgoing):
+                        if (
+                            start == end
+                            or graph.has_edge(start, end)
+                            or math.dist(start, end) > max_connector_distance
+                        ):
+                            continue
+                        turn = min(
+                            abs((math.degrees(in_heading - out_heading) + 180.0) % 360.0 - 180.0)
+                            for in_heading in incoming_headings[start]
+                            for out_heading in outgoing_headings[end]
+                        )
+                        if turn > MAX_CONNECTOR_TURN_DEG:
+                            continue
+                        graph.add_edge(
+                            start,
+                            end,
+                            weight=math.dist(start, end),
+                            connector=True,
+                        )
+                        connector_edges += 1
 
         if graph.number_of_nodes() == 0:
             raise ValueError(f"Road graph for '{map_name}' is empty")
-        component_count = nx.number_connected_components(graph)
+        component_count = nx.number_weakly_connected_components(graph)
         if component_count != 1:
             raise ValueError(
-                f"Road graph for '{map_name}' has {component_count} disconnected components"
+                f"Directed road graph for '{map_name}' has "
+                f"{component_count} weakly connected components"
             )
         graph.graph["connector_edges"] = connector_edges
 
@@ -254,7 +274,7 @@ class OfflineCacheRouter:
         return self._cached_graph, self._cached_bounds
 
     # ------------------------------------------------------------------
-    # Dynamic Obstacle API for Slime Mold Adaptation
+    # Dynamic obstacle API
     # ------------------------------------------------------------------
     def add_obstacle(self, obstacle: DynamicObstacle) -> None:
         self._pending_obstacles[obstacle.obstacle_id] = obstacle
@@ -268,7 +288,7 @@ class OfflineCacheRouter:
     def list_obstacles(self) -> List[DynamicObstacle]:
         return list(self._pending_obstacles.values())
 
-    def _edge_cost(self, a: Tuple[float, float], b: Tuple[float, float], edge: Dict[str, Any]) -> float:
+    def _edge_cost(self, a: Tuple[float, ...], b: Tuple[float, ...], edge: Dict[str, Any]) -> float:
         base_cost = float(edge["weight"])
         penalty = 1.0
         for obstacle in self._pending_obstacles.values():
@@ -324,12 +344,13 @@ class OfflineCacheRouter:
         nodes = list(graph.nodes)
         if not nodes:
             raise RuntimeError(f"Road graph for {map_name} is empty")
-        start_node = self._nearest_node(nodes, origin)
+        start_node = self._nearest_start_node(graph, origin)
+        reachable = {start_node, *nx.descendants(graph, start_node)}
         far_nodes = [
-            n for n in nodes
+            n for n in reachable
             if math.dist(n, start_node) >= min_distance_m
         ]
-        choice = random.choice(far_nodes if far_nodes else nodes)
+        choice = random.choice(far_nodes if far_nodes else list(reachable))
         return tuple(float(value) for value in choice)
 
     @staticmethod
@@ -345,11 +366,57 @@ class OfflineCacheRouter:
         )
         return min(nodes, key=lambda node: math.dist(node, target))
 
+    def _nearest_start_node(
+        self,
+        graph: nx.DiGraph,
+        point: Tuple[float, ...],
+        heading_deg: Optional[float] = None,
+    ) -> Tuple[float, float, float]:
+        target = (
+            float(point[0]),
+            float(point[1]),
+            float(point[2]) if len(point) > 2 else 0.0,
+        )
+        candidates = [node for node in graph if graph.out_degree(node) > 0]
+        if not candidates:
+            raise ValueError("The road graph has no forward-driving segments")
+        distances = {node: math.dist(node, target) for node in candidates}
+        closest_distance = min(distances.values())
+        nearby = [
+            node for node in candidates
+            if distances[node] <= closest_distance + max(4.0, 2.0 * self.snap_grid_m)
+        ]
+        if heading_deg is None:
+            return min(nearby, key=lambda node: (distances[node], node))
+
+        heading_rad = math.radians(float(heading_deg))
+
+        def alignment_cost(
+            node: Tuple[float, float, float],
+        ) -> Tuple[float, float, Tuple[float, float, float]]:
+            headings = [
+                math.atan2(next_node[1] - node[1], next_node[0] - node[0])
+                for next_node, edge in graph[node].items()
+                if not edge.get("connector")
+            ]
+            if not headings:
+                headings = [
+                    math.atan2(next_node[1] - node[1], next_node[0] - node[0])
+                    for next_node in graph.successors(node)
+                ]
+            angle = min(
+                abs((math.degrees(candidate - heading_rad) + 180.0) % 360.0 - 180.0)
+                for candidate in headings
+            ) if headings else 0.0
+            return distances[node] + 6.0 * angle / 180.0, distances[node], node
+
+        return min(nearby, key=alignment_cost)
+
     def _default_destination(
         self,
         map_name: str,
-        graph: nx.Graph,
         start_node: Tuple[float, float, float],
+        reachable: List[Tuple[float, float, float]],
     ) -> Tuple[float, float, float]:
         key = self.normalize_map_key(map_name)
         route_file = self.config_dir / f"route_{key}.json"
@@ -360,10 +427,10 @@ class OfflineCacheRouter:
             if "x" in dest_d and "y" in dest_d:
                 cand = (float(dest_d["x"]), float(dest_d["y"]))
                 if math.hypot(cand[0] - start_node[0], cand[1] - start_node[1]) >= 10.0:
-                    return self._nearest_node(list(graph.nodes), cand, start_node[2])
+                    return self._nearest_node(reachable, cand, start_node[2])
 
         far_node = max(
-            graph.nodes,
+            reachable,
             key=lambda n: math.dist(n, start_node),
         )
         return tuple(float(value) for value in far_node)
@@ -409,14 +476,31 @@ class OfflineCacheRouter:
             if origin_z is not None
             else tuple(float(value) for value in origin[:3])
         )
-        start_node = self._nearest_node(nodes, origin_point)
+        start_node = self._nearest_start_node(graph, origin_point, origin_heading)
+        reachable = [start_node, *nx.descendants(graph, start_node)]
 
         if destination is None:
-            dest_point = self._default_destination(map_name, graph, start_node)
+            dest_point = self._default_destination(map_name, start_node, reachable)
         else:
             dest_point = tuple(float(value) for value in destination[:3])
 
-        dest_node = self._nearest_node(nodes, dest_point, start_node[2])
+        target_z = float(dest_point[2]) if len(dest_point) > 2 else start_node[2]
+        destination_candidates = [
+            node for node in reachable
+            if abs(node[2] - target_z) <= 1.5
+        ]
+        if not destination_candidates:
+            return RoutePlan(
+                success=False,
+                total_distance_m=0.0,
+                waypoints=[],
+                road_options=[],
+                polyline_2d=[],
+                start_location=start_node,
+                destination_location=(0.0, 0.0, 0.0),
+                error_message="No forward route reaches the selected road level",
+            )
+        dest_node = self._nearest_node(destination_candidates, dest_point, start_node[2])
 
         started = time.perf_counter()
         try:
@@ -441,7 +525,7 @@ class OfflineCacheRouter:
                     "algorithm": ROUTING_ALGORITHM,
                     "solve_time_ms": elapsed_ms,
                     "active_obstacles": len(self._pending_obstacles),
-                    "graph_components": nx.number_connected_components(graph),
+                    "graph_components": nx.number_weakly_connected_components(graph),
                 },
             )
 
@@ -462,16 +546,25 @@ class OfflineCacheRouter:
         }
         self.last_diagnostics = diag_dict
 
+        waypoint_path = [
+            node
+            for index, node in enumerate(path)
+            if index == 0
+            or not graph[path[index - 1]][node].get("connector")
+            or node == dest_node
+        ]
         waypoints: List[EdgeWaypoint] = []
         polyline_2d: List[Tuple[float, float]] = []
-        total_dist = 0.0
+        total_dist = sum(
+            math.dist(start, end)
+            for start, end in zip(waypoint_path, waypoint_path[1:])
+        )
         default_yaw = float(origin_heading) if origin_heading is not None else 0.0
 
-        for i, pt in enumerate(path):
-            if i < len(path) - 1:
-                nxt = path[i + 1]
+        for i, pt in enumerate(waypoint_path):
+            if i < len(waypoint_path) - 1:
+                nxt = waypoint_path[i + 1]
                 yaw = math.degrees(math.atan2(nxt[1] - pt[1], nxt[0] - pt[0]))
-                total_dist += graph[pt][nxt]["weight"]
             elif waypoints:
                 yaw = waypoints[-1].transform.rotation.yaw
             else:

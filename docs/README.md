@@ -32,9 +32,11 @@ The launcher suppresses routine Uvicorn HTTP access logs while leaving startup a
 ## Elevation-aware routing and obstacle safety
 
 Town04 road caches use format version 2 and store XYZ coordinates. The router only
-connects nearby road endpoints when their elevations also match, so an overpass
-does not become a false junction. The dashboard color-codes road heights and
-offers a level selector when a destination click overlaps multiple decks.
+connects nearby road endpoints when their elevations match and their forward
+directions form a turn-compatible transition. Routes stay aligned with the
+vehicle's current heading and cannot traverse cached one-way segments backwards.
+The dashboard color-codes road heights and offers a level selector when a
+destination click overlaps multiple decks.
 
 Both `CARLA/EdgeNodeCar/CAR/config/town04_roads_cache.json` and
 `CARLA/EdgeServerNavigation/config/town04_roads_cache.json` must contain the same

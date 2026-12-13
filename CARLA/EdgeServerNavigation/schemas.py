@@ -39,7 +39,7 @@ class PlanRouteResponse(BaseModel):
     waypoint_count: int
     waypoints: List[List[float]]  # [[x, y, z, yaw_deg], ...]
     maneuvers: List[str]
-    algorithm: str = "Exact Weighted Dijkstra"
+    algorithm: str = "Forward-Only Weighted Dijkstra"
     solver_stats: Optional[Dict[str, Any]] = None
 
 

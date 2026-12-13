@@ -17,7 +17,7 @@ class TestEdgeNavigationServer(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertEqual(body["status"], "ONLINE")
-        self.assertEqual(body["algorithm"], "Exact Weighted Dijkstra")
+        self.assertEqual(body["algorithm"], "Forward-Only Weighted Dijkstra")
 
         maps_res = self.client.get("/maps")
         self.assertEqual(maps_res.status_code, 200)
@@ -36,9 +36,9 @@ class TestEdgeNavigationServer(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         data = res.json()
         self.assertEqual(data["status"], "SUCCESS")
-        self.assertEqual(data["algorithm"], "Exact Weighted Dijkstra")
+        self.assertEqual(data["algorithm"], "Forward-Only Weighted Dijkstra")
         self.assertIsNotNone(data["solver_stats"])
-        self.assertEqual(data["solver_stats"]["algorithm"], "Exact Weighted Dijkstra")
+        self.assertEqual(data["solver_stats"]["algorithm"], "Forward-Only Weighted Dijkstra")
         self.assertGreater(data["waypoint_count"], 20)
         self.assertGreater(data["total_distance_m"], 50.0)
         self.assertEqual(len(data["waypoints"][0]), 4)  # [x, y, z, yaw]
@@ -278,15 +278,21 @@ class TestEdgeNavigationServer(unittest.TestCase):
         step_data = step_res.json()
         self.assertTrue(step_data["needs_replan"])
         self.assertIsNotNone(step_data["new_waypoints"])
-        self.assertNotEqual(step_data["new_waypoints"], wps)
+        obstacle_stats = self.client.get("/telemetry/latest").json()["solver_stats"]
+        self.assertEqual(obstacle_stats["active_obstacles"], 1)
+        self.assertGreater(
+            obstacle_stats["routing_cost"],
+            obstacle_stats["path_length_m"],
+        )
 
         # Clearing the obstacle restores the lowest-cost route.
         clr_res = self.client.delete("/obstacles")
         self.assertEqual(clr_res.status_code, 200)
         self.assertEqual(clr_res.json()["active_obstacles"], 0)
         tel = self.client.get("/telemetry/latest").json()
-        self.assertEqual(tel["algorithm"], "Exact Weighted Dijkstra")
+        self.assertEqual(tel["algorithm"], "Forward-Only Weighted Dijkstra")
         self.assertEqual(tel["obstacles"], [])
+        self.assertEqual(tel["solver_stats"]["active_obstacles"], 0)
         self.assertLessEqual(tel["remaining_distance_m"], orig_dist + 25.0)
 
 

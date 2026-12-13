@@ -157,6 +157,15 @@ class TestRoadCacheData(unittest.TestCase):
             for pt in poly:
                 self.assertEqual(len(pt), 3, "Point must have X, Y, and Z coordinates")
 
+    def test_route_renders_with_three_dimensional_destination(self):
+        minimap = Minimap(size=260)
+        minimap.set_destination(20.0, 30.0, 10.0)
+        minimap.set_route([(0.0, 0.0), (20.0, 30.0)], route_distance_m=36.1)
+
+        rendered = minimap.render(10.0, 15.0, 0.0)
+
+        self.assertIsNotNone(rendered)
+
 
 class TestDeterministicPlacementAlgorithm(unittest.TestCase):
     """Verifies that the waypoint selection procedure is 100% deterministic."""

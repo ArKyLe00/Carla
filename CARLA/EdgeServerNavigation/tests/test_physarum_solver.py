@@ -92,12 +92,12 @@ class TestDynamicPhysarumSolver(unittest.TestCase):
         diag1 = plan1.solver_diagnostics
         self.assertIsNotNone(diag1)
         assert diag1 is not None
-        self.assertEqual(diag1["algorithm"], "Exact Weighted Dijkstra")
+        self.assertEqual(diag1["algorithm"], "Forward-Only Weighted Dijkstra")
         self.assertTrue(diag1["optimal"])
 
         # Verify graph connectivity, source-coordinate preservation, and route optimality.
         graph, _ = router._load_map_graph("Town04")
-        self.assertTrue(nx.is_connected(graph))
+        self.assertTrue(nx.is_weakly_connected(graph))
         with open(router.config_dir / "town04_roads_cache.json", "r", encoding="utf-8") as cache_file:
             first_segment = json.load(cache_file)["roads"][0]
         self.assertIn(tuple(first_segment[0]), graph)
@@ -106,13 +106,26 @@ class TestDynamicPhysarumSolver(unittest.TestCase):
             self.assertAlmostEqual(edge["weight"], math.dist(start, end), places=6)
             if edge.get("connector"):
                 self.assertLessEqual(abs(start[2] - end[2]), 0.25)
+        path_nodes = [
+            (
+                waypoint.transform.location.x,
+                waypoint.transform.location.y,
+                waypoint.transform.location.z,
+            )
+            for waypoint in plan1.waypoints
+        ]
+        self.assertTrue(all(node in graph for node in path_nodes))
         exact_len = nx.shortest_path_length(
             graph,
             source=plan1.start_location,
             target=plan1.destination_location,
             weight="weight",
         )
-        self.assertAlmostEqual(plan1.total_distance_m, round(exact_len, 1), delta=0.1)
+        self.assertAlmostEqual(diag1["path_length_m"], round(exact_len, 2), delta=0.01)
+        displayed_route_length = sum(
+            math.dist(start, end) for start, end in zip(path_nodes, path_nodes[1:])
+        )
+        self.assertAlmostEqual(plan1.total_distance_m, round(displayed_route_length, 1), delta=0.1)
 
         # A downstream replan remains on the same exact weighted graph.
         next_pt = plan1.polyline_2d[min(10, len(plan1.polyline_2d) - 1)]
@@ -123,6 +136,35 @@ class TestDynamicPhysarumSolver(unittest.TestCase):
         assert diag2 is not None
         self.assertTrue(diag2["optimal"])
         self.assertLess(plan2.total_distance_m, plan1.total_distance_m)
+
+    def test_start_snapping_prefers_vehicle_heading_and_stays_forward(self):
+        router = OfflineCacheRouter()
+        plan = router.plan_route(
+            "Town04",
+            origin=(225.25, -364.11, 0.28),
+            destination=(200.0, 150.0, 0.0),
+            origin_heading=-0.3,
+        )
+
+        self.assertTrue(plan.success, plan.error_message)
+        graph, _ = router._load_map_graph("Town04")
+        route_nodes = [
+            (waypoint.transform.location.x, waypoint.transform.location.y, waypoint.transform.location.z)
+            for waypoint in plan.waypoints
+        ]
+        self.assertTrue(all(node in graph for node in route_nodes))
+        first = plan.waypoints[0].transform.rotation.yaw
+        heading_delta = abs((first - (-0.3) + 180.0) % 360.0 - 180.0)
+        self.assertLessEqual(heading_delta, 105.0)
+        route_turns = [
+            abs(
+                (second.transform.rotation.yaw - first.transform.rotation.yaw + 180.0)
+                % 360.0
+                - 180.0
+            )
+            for first, second in zip(plan.waypoints, plan.waypoints[1:])
+        ]
+        self.assertLessEqual(max(route_turns, default=0.0), 105.0)
 
     def test_stacked_roads_snap_to_the_selected_elevation(self):
         router = OfflineCacheRouter()

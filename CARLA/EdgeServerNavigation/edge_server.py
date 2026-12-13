@@ -48,7 +48,7 @@ class NavigationSession:
 
 
 app = FastAPI(
-    title="CARLA Edge Node 2 - Dynamic Physarum Navigation Server",
+    title="CARLA Edge Node 2 - Forward-Only Navigation Server",
     version="2.0.0",
     description="Distributed Edge AI navigation server using exact weighted shortest-path routing.",
 )
