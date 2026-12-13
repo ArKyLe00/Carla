@@ -4,8 +4,11 @@ from types import SimpleNamespace
 from CARLA.EdgeNodeCar.CAR.live_demo import (
     StaticObstacleIndex,
     chase_camera_transform,
+    is_fixed_obstacle,
+    nearest_obstacle,
     nearest_obstacle_distance,
     required_braking_distance,
+    route_clears_obstacle,
     should_apply_emergency_brake,
     traffic_light_status,
 )
@@ -57,6 +60,41 @@ class TestLiveDemoSafety(unittest.TestCase):
         )
 
         self.assertAlmostEqual(distance, 4.5)
+
+    def test_fixed_obstacle_only_releases_failsafe_when_route_clears_it(self):
+        obstacle = FakeActor(2, 5.0)
+        route_through_obstacle = [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]
+        route_around_obstacle = [(0.0, 0.0), (0.0, 6.0), (10.0, 6.0)]
+
+        self.assertFalse(
+            route_clears_obstacle(
+                route_through_obstacle, 0.0, 0.0, obstacle
+            )
+        )
+        self.assertTrue(
+            route_clears_obstacle(
+                route_around_obstacle, 0.0, 0.0, obstacle
+            )
+        )
+
+    def test_nearest_obstacle_returns_actor_and_distance(self):
+        ego = FakeActor(1, 0.0)
+        close_actor = FakeActor(2, 8.5)
+        distant_actor = FakeActor(3, 20.0)
+
+        actor, distance = nearest_obstacle(ego, [ego, distant_actor, close_actor])
+
+        self.assertIs(actor, close_actor)
+        self.assertAlmostEqual(distance, 4.5)
+
+    def test_only_fixed_obstacles_are_added_to_route_costs(self):
+        self.assertTrue(
+            is_fixed_obstacle(SimpleNamespace(is_static_environment=True))
+        )
+        self.assertTrue(
+            is_fixed_obstacle(SimpleNamespace(type_id="static.prop.streetbarrier"))
+        )
+        self.assertFalse(is_fixed_obstacle(SimpleNamespace(type_id="vehicle.tesla")))
 
     def test_safety_zone_ignores_rear_and_back_actors_but_protects_front_and_front_sides(self):
         ego = FakeActor(1, 0.0)  # extent = (2.0, 1.0, 1.0)

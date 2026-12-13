@@ -195,6 +195,28 @@ class EdgeNavClient:
         with urllib.request.urlopen(f"{self.base_url}{path}", timeout=timeout_s) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
+    def notify_obstacle(
+        self,
+        obstacle_id: str,
+        x: float,
+        y: float,
+        radius_m: float,
+        penalty_factor: float = 1000.0,
+    ) -> Dict[str, Any]:
+        """Adds a detected fixed obstacle to the server's route-cost model."""
+        return self._post_json(
+            "/obstacles",
+            {
+                "obstacle_id": obstacle_id,
+                "x": float(x),
+                "y": float(y),
+                "radius_m": float(radius_m),
+                "penalty_factor": float(penalty_factor),
+                "replan_active": True,
+            },
+            timeout_s=self.plan_timeout_s,
+        )
+
     def check_health(self) -> Optional[Dict[str, Any]]:
         try:
             data = self._get_json("/health", timeout_s=min(2.0, self.plan_timeout_s))

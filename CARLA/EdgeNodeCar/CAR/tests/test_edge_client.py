@@ -85,6 +85,16 @@ class TestEdgeClientAndFallback(unittest.TestCase):
             self.assertIsNotNone(plan)
             self.assertGreater(len(plan.polyline_2d), 20)
 
+            obstacle = plan.polyline_2d[len(plan.polyline_2d) // 2]
+            obstacle_result = client.notify_obstacle(
+                "test-static-obstacle",
+                obstacle[0],
+                obstacle[1],
+                radius_m=2.5,
+            )
+            self.assertEqual(obstacle_result["active_obstacles"], 1)
+            self.assertGreaterEqual(obstacle_result["replanned_sessions"], 1)
+
             # Live step from Node 2
             p0 = plan.polyline_2d[0]
             inst = client.step_navigation(x=p0[0], y=p0[1], yaw_deg=0.0, speed_kmh=15.0)

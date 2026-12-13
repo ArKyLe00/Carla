@@ -63,6 +63,26 @@ class RoadRouter:
             origin_heading=origin_heading,
         )
 
+    def add_obstacle(
+        self,
+        obstacle_id: str,
+        x: float,
+        y: float,
+        radius_m: float,
+        penalty_factor: float = 1000.0,
+    ) -> None:
+        from CARLA.EdgeNodeCar.CAR.navigation.physarum_solver import DynamicObstacle
+
+        self._offline_router.add_obstacle(
+            DynamicObstacle(
+                obstacle_id=obstacle_id,
+                x=float(x),
+                y=float(y),
+                radius_m=float(radius_m),
+                penalty_factor=float(penalty_factor),
+            )
+        )
+
 
 def check_route_departure(
     current_x: float,

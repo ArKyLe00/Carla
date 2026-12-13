@@ -268,11 +268,12 @@ class StaticObstacleIndex:
         return list(candidates.values())
 
 
-def nearest_obstacle_distance(ego, actors):
+def nearest_obstacle(ego, actors):
     ego_transform = ego.get_transform()
     ego_box = ego.bounding_box
     ego_yaw = math.radians(ego_transform.rotation.yaw)
     cos_yaw, sin_yaw = math.cos(ego_yaw), math.sin(ego_yaw)
+    nearest_actor = None
     nearest = None
 
     for actor in actors:
@@ -328,8 +329,80 @@ def nearest_obstacle_distance(ego, actors):
         )
         if nearest is None or distance < nearest:
             nearest = distance
+            nearest_actor = actor
 
-    return nearest
+    return nearest_actor, nearest
+
+
+def nearest_obstacle_distance(ego, actors):
+    return nearest_obstacle(ego, actors)[1]
+
+
+def route_clears_obstacle(route_polyline, current_x, current_y, obstacle):
+    if len(route_polyline) < 2:
+        return False
+
+    center = obstacle.get_transform().location
+    extent = obstacle.bounding_box.extent
+    clearance_radius = (
+        math.hypot(abs(extent.x), abs(extent.y))
+        + LANE_HALF_WIDTH_M
+        + 0.5
+    )
+    closest_index = min(
+        range(len(route_polyline)),
+        key=lambda index: (
+            (route_polyline[index][0] - current_x) ** 2
+            + (route_polyline[index][1] - current_y) ** 2
+        ),
+    )
+    if closest_index >= len(route_polyline) - 1:
+        return False
+    remaining_distance = 0.0
+    minimum_distance_sq = float("inf")
+    for index in range(closest_index, len(route_polyline) - 1):
+        start = route_polyline[index]
+        end = route_polyline[index + 1]
+        dx = end[0] - start[0]
+        dy = end[1] - start[1]
+        length_sq = dx * dx + dy * dy
+        if length_sq <= 1e-12:
+            distance_sq = (center.x - start[0]) ** 2 + (center.y - start[1]) ** 2
+        else:
+            fraction = max(
+                0.0,
+                min(
+                    1.0,
+                    ((center.x - start[0]) * dx + (center.y - start[1]) * dy)
+                    / length_sq,
+                ),
+            )
+            closest_x = start[0] + fraction * dx
+            closest_y = start[1] + fraction * dy
+            distance_sq = (center.x - closest_x) ** 2 + (center.y - closest_y) ** 2
+        minimum_distance_sq = min(minimum_distance_sq, distance_sq)
+        remaining_distance += math.sqrt(length_sq)
+        if remaining_distance >= 15.0:
+            break
+
+    return minimum_distance_sq > clearance_radius * clearance_radius
+
+
+def obstacle_avoidance_radius(obstacle):
+    extent = obstacle.bounding_box.extent
+    return min(
+        100.0,
+        max(
+            2.5,
+            math.hypot(abs(extent.x), abs(extent.y)) + LANE_HALF_WIDTH_M + 0.5,
+        ),
+    )
+
+
+def is_fixed_obstacle(actor):
+    return getattr(actor, "is_static_environment", False) or str(
+        getattr(actor, "type_id", "")
+    ).startswith("static.prop.")
 
 
 def required_braking_distance(speed_kmh):
@@ -627,6 +700,7 @@ def main():
         route_active = False
         edge_client = None
         edge_inst = None
+        submitted_static_obstacles = set()
 
         try:
             # Determine destination: CLI argument or minimap destination
@@ -762,10 +836,37 @@ def main():
                     required_braking_distance(speed) + 10.0,
                 )
             )
-            obstacle_distance = nearest_obstacle_distance(ego, obstacle_actors)
+            nearest_actor, obstacle_distance = nearest_obstacle(ego, obstacle_actors)
+            obstacle_id = (
+                f"carla-static-{nearest_actor.id}"
+                if nearest_actor is not None
+                and is_fixed_obstacle(nearest_actor)
+                else None
+            )
+            obstacle_route = (
+                edge_client.active_plan.polyline_2d
+                if edge_client is not None
+                and edge_client.active_plan is not None
+                else route_follower.polyline_2d
+                if route_follower is not None
+                else []
+            )
+            route_bypasses_obstacle = (
+                obstacle_id in submitted_static_obstacles
+                and nearest_actor is not None
+                and route_clears_obstacle(
+                    obstacle_route,
+                    location.x,
+                    location.y,
+                    nearest_actor,
+                )
+            )
             was_failsafe_active = failsafe_active
-            failsafe_active = should_apply_emergency_brake(
-                failsafe_active, obstacle_distance, speed
+            failsafe_active = (
+                should_apply_emergency_brake(
+                    failsafe_active, obstacle_distance, speed
+                )
+                and not route_bypasses_obstacle
             )
             if failsafe_active and not was_failsafe_active:
                 if state["auto"]:
@@ -782,6 +883,73 @@ def main():
                 if state["auto"]:
                     ego.set_autopilot(True, tm.get_port())
                 print("[safety] Obstacle clear; resuming normal control")
+
+            if (
+                failsafe_active
+                and obstacle_id is not None
+                and obstacle_id not in submitted_static_obstacles
+            ):
+                obstacle_center = nearest_actor.get_transform().location
+                obstacle_radius = obstacle_avoidance_radius(nearest_actor)
+                if (
+                    edge_client is not None
+                    and edge_client.active_plan is not None
+                    and edge_client.active_plan.polyline_2d
+                ):
+                    submitted_static_obstacles.add(obstacle_id)
+
+                    def notify_edge_server():
+                        try:
+                            response = edge_client.notify_obstacle(
+                                obstacle_id,
+                                obstacle_center.x,
+                                obstacle_center.y,
+                                obstacle_radius,
+                            )
+                        except Exception as exc:
+                            print(f"[safety] Could not submit obstacle for edge rerouting: {exc}")
+                        else:
+                            print(
+                                "[safety] Submitted fixed obstacle to edge router "
+                                f"(replanned sessions: {response.get('replanned_sessions', 0)})"
+                            )
+
+                    threading.Thread(
+                        target=notify_edge_server,
+                        name="edge-obstacle-replan",
+                        daemon=True,
+                    ).start()
+                elif (
+                    router is not None
+                    and route_follower is not None
+                    and route_follower.destination is not None
+                ):
+                    submitted_static_obstacles.add(obstacle_id)
+                    router.add_obstacle(
+                        obstacle_id,
+                        obstacle_center.x,
+                        obstacle_center.y,
+                        obstacle_radius,
+                    )
+                    replan = router.plan_route(
+                        (location.x, location.y, location.z),
+                        route_follower.destination,
+                        origin_heading=ego.get_transform().rotation.yaw,
+                    )
+                    if replan.success:
+                        route_follower.set_route(replan)
+                        planned_route_distance = replan.total_distance_m
+                        if minimap is not None:
+                            minimap.set_route(replan.polyline_2d, replan.total_distance_m)
+                        print(
+                            "[safety] Replanned around fixed obstacle: "
+                            f"{replan.total_distance_m:.1f} m"
+                        )
+                    else:
+                        print(
+                            "[safety] No alternate forward route around fixed obstacle: "
+                            f"{replan.error_message}"
+                        )
 
             traffic_light_state = traffic_light_status(ego)
             if traffic_light_state != last_traffic_light_state:
