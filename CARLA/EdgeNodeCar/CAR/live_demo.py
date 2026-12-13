@@ -31,6 +31,12 @@ OBSTACLE_STOP_DISTANCE_M = 5.0
 OBSTACLE_CLEAR_DISTANCE_M = 6.0
 BRAKING_DECELERATION_MPS2 = 5.0
 REACTION_TIME_S = 1.0
+BLOCKED_RECOVERY_DELAY_S = 1.5
+MAX_REVERSE_RECOVERY_M = 3.0
+MAX_REVERSE_RECOVERY_S = 4.0
+MAX_REVERSE_SPEED_KMH = 4.0
+MIN_REVERSE_CLEARANCE_M = 4.0
+REVERSE_STOP_CLEARANCE_M = 1.5
 
 
 class YoloWorker:
@@ -268,7 +274,7 @@ class StaticObstacleIndex:
         return list(candidates.values())
 
 
-def nearest_obstacle(ego, actors):
+def nearest_obstacle(ego, actors, reverse=False):
     ego_transform = ego.get_transform()
     ego_box = ego.bounding_box
     ego_yaw = math.radians(ego_transform.rotation.yaw)
@@ -284,7 +290,7 @@ def nearest_obstacle(ego, actors):
         dx = actor_transform.location.x - ego_transform.location.x
         dy = actor_transform.location.y - ego_transform.location.y
         dz = actor_transform.location.z - ego_transform.location.z
-        forward = dx * cos_yaw + dy * sin_yaw
+        forward = (dx * cos_yaw + dy * sin_yaw) * (-1.0 if reverse else 1.0)
         lateral = -dx * sin_yaw + dy * cos_yaw
 
         relative_yaw = math.radians(
@@ -300,13 +306,13 @@ def nearest_obstacle(ego, actors):
             sin_relative * abs(actor_box.extent.x)
             + cos_relative * abs(actor_box.extent.y)
         )
-        # Safety spot is only for the front and front-sides; back/rear are not needed for failsafe
+        # Reverse checks flip longitudinal, but not lateral or vertical, coordinates.
         actor_front_x = forward + actor_forward_extent
         if actor_front_x <= 0.0:
-            # Entire obstacle is behind the vehicle center (rear / back)
+            # The obstacle is behind the selected travel direction.
             continue
         if forward < 0.0 and actor_front_x < ego_box.extent.x:
-            # Obstacle is centered in the rear and does not reach the front bumper (rear-side)
+            # The obstacle does not overlap the vehicle along the selected travel direction.
             continue
 
         if forward >= ego_box.extent.x + actor_forward_extent:
@@ -405,6 +411,43 @@ def is_fixed_obstacle(actor):
     ).startswith("static.prop.")
 
 
+def reverse_recovery_steer(
+    current_x,
+    current_y,
+    current_yaw_deg,
+    route_polyline,
+    route_index=0,
+    reverse_lookback_m=3.0,
+):
+    target = None
+    if route_polyline:
+        index = max(0, min(int(route_index), len(route_polyline) - 1))
+        target = route_polyline[index]
+        lookback = 0.0
+        while index > 0 and lookback < reverse_lookback_m:
+            previous = route_polyline[index - 1]
+            point = route_polyline[index]
+            lookback += math.hypot(point[0] - previous[0], point[1] - previous[1])
+            index -= 1
+            target = previous
+
+    yaw_rad = math.radians(float(current_yaw_deg))
+    if target is None or math.hypot(target[0] - current_x, target[1] - current_y) < 0.5:
+        target = (
+            current_x - math.cos(yaw_rad) * reverse_lookback_m,
+            current_y - math.sin(yaw_rad) * reverse_lookback_m,
+        )
+
+    target_heading = math.degrees(
+        math.atan2(target[1] - current_y, target[0] - current_x)
+    )
+    desired_vehicle_heading = (target_heading + 180.0 + 180.0) % 360.0 - 180.0
+    heading_error = (
+        desired_vehicle_heading - float(current_yaw_deg) + 180.0
+    ) % 360.0 - 180.0
+    return max(-0.5, min(0.5, -heading_error / 45.0))
+
+
 def required_braking_distance(speed_kmh):
     speed_mps = max(0.0, float(speed_kmh)) / 3.6
     return max(
@@ -468,7 +511,10 @@ def main():
             FusedSteeringController,
             build_runtime_state,
         )
-        from CARLA.EdgeNodeCar.CAR.fused_carla_sensors import FusionSensorRig
+        from CARLA.EdgeNodeCar.CAR.fused_carla_sensors import (
+            FusionSensorRig,
+            ReverseRecoverySensorRig,
+        )
     except ImportError as exc:
         raise RuntimeError("Steering controller modules must be available in the project directory") from exc
 
@@ -513,6 +559,7 @@ def main():
     client = world = tm = ego = None
     original_settings = None
     static_obstacle_index = None
+    reverse_sensor_rig = None
     sensors, actors = [], []
     camera_queue = queue.Queue(maxsize=1)
     writer = telemetry = None
@@ -526,6 +573,18 @@ def main():
     steer_previous = 0.0
     state = {"auto": args.start_autopilot}
     failsafe_active = False
+    collision_recovery_pending = False
+    last_collision_count = 0
+    blocked_stationary_s = 0.0
+    reverse_recovery_active = False
+    reverse_recovery_attempted = False
+    reverse_start_location = None
+    reverse_elapsed_s = 0.0
+    reverse_start_collision_count = 0
+    reverse_lidar_clearance_m = None
+    reverse_sonar_clearance_m = None
+    reverse_actor_clearance_m = None
+    reverse_recovery_blocked = False
     chase_camera_queue = queue.Queue(maxsize=1)
     last_traffic_light_state = None
     safety_stop_frames = 0
@@ -609,6 +668,13 @@ def main():
         )
         sensors.append(chase_camera)
         chase_camera.listen(chase_camera_queue.put)
+        reverse_sensor_rig = ReverseRecoverySensorRig(
+            world,
+            ego,
+            carla,
+            args.fixed_delta,
+        )
+        sensors.extend(reverse_sensor_rig.actors)
         fusion_rig = None
         if fusion_model is not None:
             fusion_rig = FusionSensorRig(
@@ -836,6 +902,13 @@ def main():
                     required_braking_distance(speed) + 10.0,
                 )
             )
+            with stats_lock:
+                collision_count = stats["collisions"]
+            collision_happened = collision_count > last_collision_count
+            if collision_happened:
+                collision_recovery_pending = True
+                last_collision_count = collision_count
+                print("[safety] Collision detected; preparing a sensor-checked recovery")
             nearest_actor, obstacle_distance = nearest_obstacle(ego, obstacle_actors)
             obstacle_id = (
                 f"carla-static-{nearest_actor.id}"
@@ -867,7 +940,18 @@ def main():
                     failsafe_active, obstacle_distance, speed
                 )
                 and not route_bypasses_obstacle
-            )
+            ) or collision_recovery_pending
+            if (failsafe_active or collision_recovery_pending) and speed < 0.5:
+                blocked_stationary_s += args.fixed_delta
+            elif not reverse_recovery_active:
+                blocked_stationary_s = 0.0
+            if (
+                not failsafe_active
+                and not collision_recovery_pending
+                and not reverse_recovery_active
+            ):
+                reverse_recovery_attempted = False
+                reverse_recovery_blocked = False
             if failsafe_active and not was_failsafe_active:
                 if state["auto"]:
                     ego.set_autopilot(False)
@@ -950,6 +1034,203 @@ def main():
                             "[safety] No alternate forward route around fixed obstacle: "
                             f"{replan.error_message}"
                         )
+
+            reverse_steer = 0.0
+            assess_reverse_safety = reverse_recovery_active or (
+                failsafe_active
+                and blocked_stationary_s >= BLOCKED_RECOVERY_DELAY_S
+                and not reverse_recovery_attempted
+            )
+            if assess_reverse_safety:
+                (
+                    reverse_lidar_clearance_m,
+                    reverse_sonar_clearance_m,
+                ) = reverse_sensor_rig.rear_clearance(world_frame)
+                _, reverse_actor_clearance_m = nearest_obstacle(
+                    ego,
+                    obstacle_actors,
+                    reverse=True,
+                )
+                rear_clearances = [
+                    clearance
+                    for clearance in (
+                        reverse_lidar_clearance_m,
+                        reverse_sonar_clearance_m,
+                        reverse_actor_clearance_m,
+                    )
+                    if clearance is not None
+                ]
+                rear_clearance_m = min(rear_clearances) if rear_clearances else None
+
+                if reverse_recovery_active:
+                    reverse_elapsed_s += args.fixed_delta
+                    reverse_distance_m = (
+                        location.distance(reverse_start_location)
+                        if reverse_start_location is not None
+                        else 0.0
+                    )
+                    sensor_blocked = (
+                        reverse_lidar_clearance_m is None
+                        or rear_clearance_m is None
+                        or rear_clearance_m < MIN_REVERSE_CLEARANCE_M
+                    )
+                    collision_during_reverse = (
+                        collision_count > reverse_start_collision_count
+                    )
+                    obstacle_cleared = (
+                        not failsafe_active and not collision_recovery_pending
+                    )
+                    if sensor_blocked or collision_during_reverse:
+                        reverse_recovery_active = False
+                        reverse_recovery_attempted = True
+                        reverse_recovery_blocked = True
+                        print(
+                            "[safety] Reverse recovery stopped: rear clearance "
+                            "is blocked or sensor data is unsafe"
+                        )
+                    elif obstacle_cleared or (
+                        reverse_distance_m >= MAX_REVERSE_RECOVERY_M
+                        or reverse_elapsed_s >= MAX_REVERSE_RECOVERY_S
+                    ):
+                        reverse_recovery_active = False
+                        reverse_recovery_attempted = True
+                        if obstacle_cleared:
+                            print(
+                                "[safety] Obstacle cleared during reverse recovery; "
+                                "replanning forward"
+                            )
+                        else:
+                            print(
+                                "[safety] Reverse recovery limit reached; "
+                                "replanning forward"
+                            )
+                        try:
+                            if (
+                                edge_client is not None
+                                and edge_client.active_plan is not None
+                            ):
+                                previous_plan = edge_client.active_plan
+                                recovered_plan = edge_client.plan_route(
+                                    map_name=previous_plan.map_name,
+                                    origin=(
+                                        location.x,
+                                        location.y,
+                                        ego.get_transform().rotation.yaw,
+                                    ),
+                                    destination=previous_plan.destination,
+                                    origin_z=location.z,
+                                )
+                                if recovered_plan is None or not recovered_plan.polyline_2d:
+                                    raise RuntimeError(
+                                        "edge router did not return a forward route"
+                                    )
+                                planned_route_distance = (
+                                    recovered_plan.total_distance_m
+                                )
+                                if minimap is not None:
+                                    minimap.set_route(
+                                        recovered_plan.polyline_2d,
+                                        recovered_plan.total_distance_m,
+                                    )
+                                collision_recovery_pending = False
+                                route_active = True
+                                print("[safety] Replanned from the recovered position")
+                            elif (
+                                router is not None
+                                and route_follower is not None
+                                and route_follower.destination is not None
+                            ):
+                                recovered_plan = router.plan_route(
+                                    (location.x, location.y, location.z),
+                                    route_follower.destination,
+                                    origin_heading=ego.get_transform().rotation.yaw,
+                                )
+                                if not recovered_plan.success:
+                                    raise RuntimeError(recovered_plan.error_message)
+                                route_follower.set_route(recovered_plan)
+                                planned_route_distance = (
+                                    recovered_plan.total_distance_m
+                                )
+                                if minimap is not None:
+                                    minimap.set_route(
+                                        recovered_plan.polyline_2d,
+                                        recovered_plan.total_distance_m,
+                                    )
+                                collision_recovery_pending = False
+                                route_active = True
+                                print("[safety] Replanned from the recovered position")
+                            else:
+                                raise RuntimeError(
+                                    "no active router is available for recovery"
+                                )
+                        except Exception as exc:
+                            collision_recovery_pending = True
+                            reverse_recovery_blocked = True
+                            print(f"[safety] Recovery replan failed: {exc}")
+                    else:
+                        route_points = (
+                            edge_client.active_plan.polyline_2d
+                            if edge_client is not None
+                            and edge_client.active_plan is not None
+                            else route_follower.polyline_2d
+                            if route_follower is not None
+                            else []
+                        )
+                        route_index = (
+                            edge_client._fallback_follower.current_index
+                            if edge_client is not None
+                            else route_follower.current_index
+                            if route_follower is not None
+                            else 0
+                        )
+                        reverse_steer = reverse_recovery_steer(
+                            location.x,
+                            location.y,
+                            ego.get_transform().rotation.yaw,
+                            route_points,
+                            route_index,
+                        )
+                elif not reverse_recovery_attempted:
+                    if (
+                        reverse_lidar_clearance_m is None
+                        or rear_clearance_m is None
+                        or rear_clearance_m < MIN_REVERSE_CLEARANCE_M
+                    ):
+                        reverse_recovery_attempted = True
+                        reverse_recovery_blocked = True
+                        print(
+                            "[safety] Reverse recovery unavailable: rear clearance "
+                            "is blocked or sensor data is unsafe"
+                        )
+                    else:
+                        reverse_recovery_active = True
+                        reverse_start_location = location
+                        reverse_start_collision_count = collision_count
+                        reverse_elapsed_s = 0.0
+                        reverse_recovery_blocked = False
+                        route_points = (
+                            edge_client.active_plan.polyline_2d
+                            if edge_client is not None
+                            and edge_client.active_plan is not None
+                            else route_follower.polyline_2d
+                            if route_follower is not None
+                            else []
+                        )
+                        route_index = (
+                            edge_client._fallback_follower.current_index
+                            if edge_client is not None
+                            else route_follower.current_index
+                            if route_follower is not None
+                            else 0
+                        )
+                        reverse_steer = reverse_recovery_steer(
+                            location.x,
+                            location.y,
+                            ego.get_transform().rotation.yaw,
+                            route_points,
+                            route_index,
+                        )
+                        print("[safety] Starting low-speed reverse recovery")
 
             traffic_light_state = traffic_light_status(ego)
             if traffic_light_state != last_traffic_light_state:
@@ -1101,7 +1382,16 @@ def main():
                     hand_brake=arrived_lock,
                 ))
                 model_time_run += args.fixed_delta
-            if failsafe_active:
+            if reverse_recovery_active:
+                throttle = 0.18 if speed < MAX_REVERSE_SPEED_KMH else 0.0
+                brake = 0.0 if speed < MAX_REVERSE_SPEED_KMH else 0.5
+                ego.apply_control(carla.VehicleControl(
+                    throttle=throttle,
+                    steer=reverse_steer,
+                    brake=brake,
+                    reverse=True,
+                ))
+            elif failsafe_active:
                 safety_stop_frames += 1
                 throttle, brake = 0.0, 1.0
                 safety_steer = (
@@ -1128,7 +1418,9 @@ def main():
                 collision_count = stats["collisions"]
                 invasion_count = stats["invasions"]
             mode_name = (
-                "autopilot"
+                "reverse-recovery"
+                if reverse_recovery_active
+                else "autopilot"
                 if state["auto"]
                 else "model+navigation" if route_active else "model"
             )
@@ -1189,7 +1481,11 @@ def main():
                 traffic_light_color,
                 1,
             )
-            if failsafe_active and obstacle_distance is not None:
+            if reverse_recovery_active:
+                safety_text = "REVERSE RECOVERY | checking rear sensors"
+            elif reverse_recovery_blocked:
+                safety_text = "REVERSE RECOVERY BLOCKED | holding brake"
+            elif failsafe_active and obstacle_distance is not None:
                 safety_text = f"EMERGENCY BRAKE | obstacle {obstacle_distance:.1f} m"
             elif failsafe_active:
                 safety_text = "EMERGENCY BRAKE"
@@ -1203,9 +1499,60 @@ def main():
                 (8, 80),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.45,
-                (0, 0, 255) if failsafe_active else (0, 220, 0),
+                (0, 165, 255)
+                if reverse_recovery_active
+                else (0, 0, 255)
+                if failsafe_active or reverse_recovery_blocked
+                else (0, 220, 0),
                 1,
             )
+            if reverse_recovery_active:
+                rear_frame = reverse_sensor_rig.rear_camera_frame(world_frame)
+                if rear_frame is not None:
+                    rear_width = min(240, display.shape[1] // 3)
+                    rear_height = int(
+                        rear_frame.shape[0] * rear_width / rear_frame.shape[1]
+                    )
+                    rear_view = cv2.resize(
+                        rear_frame,
+                        (rear_width, rear_height),
+                    )
+                    x = display.shape[1] - rear_width - 10
+                    y = display.shape[0] - rear_height - 10
+                    display[y:y + rear_height, x:x + rear_width] = rear_view
+                    cv2.rectangle(
+                        display,
+                        (x, y),
+                        (x + rear_width, y + rear_height),
+                        (255, 255, 255),
+                        1,
+                    )
+                    cv2.putText(
+                        display,
+                        "REAR CAMERA",
+                        (x + 5, y + 18),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.45,
+                        (255, 255, 255),
+                        1,
+                    )
+                rear_text = (
+                    "Rear clearance: "
+                    f"LiDAR {reverse_lidar_clearance_m:.1f}m | "
+                    f"proximity {reverse_sonar_clearance_m:.1f}m"
+                    if reverse_lidar_clearance_m is not None
+                    and reverse_sonar_clearance_m is not None
+                    else "Rear sensors unavailable"
+                )
+                cv2.putText(
+                    display,
+                    rear_text,
+                    (8, 100),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.45,
+                    (0, 165, 255),
+                    1,
+                )
             if edge_inst is not None:
                 link_tag = "FALLBACK" if edge_inst.using_fallback else f"EDGE {edge_inst.latency_ms:.0f}ms"
                 nav_msg = (
