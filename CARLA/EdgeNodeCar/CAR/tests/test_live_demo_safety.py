@@ -9,6 +9,8 @@ from CARLA.EdgeNodeCar.CAR.live_demo import (
     nearest_obstacle,
     nearest_obstacle_distance,
     required_braking_distance,
+    reverse_recovery_clearance_issue,
+    reverse_recovery_has_stalled,
     reverse_recovery_steer,
     route_clears_obstacle,
     should_apply_emergency_brake,
@@ -137,6 +139,26 @@ class TestLiveDemoSafety(unittest.TestCase):
         self.assertGreaterEqual(steer, -0.5)
         self.assertLessEqual(steer, 0.5)
         self.assertNotEqual(steer, 0.0)
+
+    def test_reverse_recovery_reports_clearance_and_sensor_reasons(self):
+        self.assertEqual(
+            reverse_recovery_clearance_issue(None, None),
+            "rear LiDAR unavailable",
+        )
+        self.assertEqual(
+            reverse_recovery_clearance_issue(5.0, None),
+            "rear clearance unavailable",
+        )
+        self.assertEqual(
+            reverse_recovery_clearance_issue(5.0, 3.9),
+            "rear clearance 3.9 m is below 4.0 m",
+        )
+        self.assertIsNone(reverse_recovery_clearance_issue(5.0, 4.0))
+
+    def test_reverse_recovery_stops_when_commanded_motion_does_not_happen(self):
+        self.assertFalse(reverse_recovery_has_stalled(0.9, 0.0))
+        self.assertFalse(reverse_recovery_has_stalled(1.0, 0.15))
+        self.assertTrue(reverse_recovery_has_stalled(1.0, 0.0))
 
     def test_only_fixed_obstacles_are_added_to_route_costs(self):
         self.assertTrue(

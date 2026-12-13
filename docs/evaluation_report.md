@@ -20,6 +20,7 @@ The checked-in Edge Server road caches cover Town04 and Town04_Opt (the latter r
 | Historical run configuration | All 11 have Edge navigation configured with `blend` and a 60 ms client timeout | There is no local-only Config A control and no steering-mode ablation in these records. |
 | Edge Server test suite | 25 tests passed | Existing route/server behavior remains covered, and the impairment test verifies the configured async delay is awaited, a 100% drop setting returns HTTP 503, and `/health` is not impaired. |
 | Link impairment performance | Not measured in repeated client/server runs | The test verifies middleware behavior, not EdgeNavClient fallback rate, switchover timing, or vehicle tracking under impairment. |
+| New live-demo diagnostics | Added to future `live_*.csv` runs; not yet collected in CARLA | Records navigation state/maneuver/latency/fallback, obstacle ID/type/distance and failsafe reason, reverse state/reason, rear clearances, reverse command acknowledgement, reverse elapsed time, and measured reverse displacement. A one-second no-motion watchdog aborts reverse attempts that make less than 0.15 m of progress. |
 
 The historical collision range is deliberately shown only as context: the records have no matched route, controlled speed/scenario, or repeatable seed, and therefore cannot support a causal or comparative conclusion.
 
@@ -67,6 +68,8 @@ Define fallback rate as fallback navigation responses divided by navigation-step
 5. For the steering model, report MAE/RMSE on a held-out labeled test set in degrees, including the sample count and split method.
 
 Until these controlled runs and missing datasets are available, the tables above are intentionally marked **Not measured** rather than populated with estimates.
+
+The added live-demo diagnostics improve stop/recovery triage but do not yet calculate cross-track error, steering jerk, CPU usage, or minimum obstacle gap; those measures still require dedicated instrumentation and controlled runs.
 
 ## Tooling validation
 
