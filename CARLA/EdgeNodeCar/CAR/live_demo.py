@@ -27,8 +27,7 @@ CHASE_CAMERA_PITCH_DEG = -12.0
 LANE_HALF_WIDTH_M = 1.8
 DETECTION_CLASSES = [0, 1, 2, 3, 5, 7]
 LEAD_CLASSES = {2, 3, 5, 7}
-OBSTACLE_STOP_DISTANCE_M = 5.0
-OBSTACLE_CLEAR_DISTANCE_M = 6.0
+OBSTACLE_CLEARANCE_HYSTERESIS_M = 0.5
 BRAKING_DECELERATION_MPS2 = 5.0
 REACTION_TIME_S = 1.0
 BLOCKED_RECOVERY_DELAY_S = 1.5
@@ -37,6 +36,7 @@ MAX_REVERSE_RECOVERY_S = 4.0
 MAX_REVERSE_SPEED_KMH = 4.0
 MIN_REVERSE_CLEARANCE_M = 4.0
 REVERSE_STOP_CLEARANCE_M = 1.5
+REVERSE_RECOVERY_THROTTLE = 0.35
 REVERSE_NO_MOTION_TIMEOUT_S = 1.0
 MIN_REVERSE_PROGRESS_M = 0.15
 
@@ -156,8 +156,8 @@ def parse_args():
                         help="optional explicit destination world coordinates X Y (default: snaps to minimap destination)")
     parser.add_argument("--edge-nav-url", default=None,
                         help="Node 2 Edge Navigation Server URL (e.g. http://192.168.1.50:8000 or http://127.0.0.1:8000)")
-    parser.add_argument("--edge-steer-mode", choices=("blend", "nav_only", "model_only"), default="blend",
-                        help="how Node 1 combines PilotNet steering with Node 2 nav_steer (default: blend)")
+    parser.add_argument("--edge-steer-mode", choices=("blend", "nav_only", "model_only"), default="nav_only",
+                        help="how Node 1 combines model steering with Node 2 nav_steer (default: nav_only)")
     parser.add_argument("--edge-timeout", type=float, default=0.06,
                         help="per-tick timeout in seconds before falling back to local cached route (default: 0.06)")
     parser.add_argument("--edge-step-stride", type=int, default=1,
@@ -184,6 +184,12 @@ def safe_destroy(client, carla, actors):
 def speed_kmh(vehicle):
     velocity = vehicle.get_velocity()
     return 3.6 * (velocity.x**2 + velocity.y**2 + velocity.z**2) ** 0.5
+
+
+def signed_speed_kmh(vehicle):
+    velocity = vehicle.get_velocity()
+    yaw = math.radians(vehicle.get_transform().rotation.yaw)
+    return 3.6 * (velocity.x * math.cos(yaw) + velocity.y * math.sin(yaw))
 
 
 def chase_camera_transform(carla):
@@ -452,11 +458,9 @@ def reverse_recovery_steer(
 
 def required_braking_distance(speed_kmh):
     speed_mps = max(0.0, float(speed_kmh)) / 3.6
-    return max(
-        OBSTACLE_STOP_DISTANCE_M,
+    return (
         speed_mps * REACTION_TIME_S
         + speed_mps**2 / (2.0 * BRAKING_DECELERATION_MPS2)
-        + 2.0,
     )
 
 
@@ -465,7 +469,7 @@ def should_apply_emergency_brake(active, obstacle_distance, speed_kmh=0.0):
         return False
     stopping_distance = required_braking_distance(speed_kmh)
     limit = (
-        max(OBSTACLE_CLEAR_DISTANCE_M, stopping_distance + 1.0)
+        stopping_distance + OBSTACLE_CLEARANCE_HYSTERESIS_M
         if active
         else stopping_distance
     )
@@ -741,7 +745,7 @@ def main():
         telemetry_writer = csv.writer(telemetry)
         telemetry_writer.writerow([
             "sim_time_s", "world_frame", "camera_frame", "sensor_lag_frames",
-            "mode", "speed_kmh", "autopilot_steer", "steer_raw",
+            "mode", "speed_kmh", "signed_speed_kmh", "autopilot_steer", "steer_raw",
             "navigation_steer", "steer_command", "throttle", "brake",
             "route_progress_m", "steer_ms", "yolo_ms",
             "yolo_age_frames", "pipeline_ms", "detections", "lead_distance_m",
@@ -753,6 +757,7 @@ def main():
             "reverse_recovery_state", "reverse_recovery_reason",
             "blocked_stationary_s", "reverse_elapsed_s", "reverse_distance_m",
             "reverse_requested", "reverse_control_applied",
+            "reverse_gear", "manual_gear_shift", "hand_brake_applied",
             "rear_lidar_clearance_m", "rear_sonar_clearance_m",
             "rear_actor_clearance_m", "rear_clearance_min_m",
         ])
@@ -927,6 +932,7 @@ def main():
 
             lead = find_lead(yolo_boxes, yolo_classes, frame.shape[1], frame.shape[0])
             speed = speed_kmh(ego)
+            signed_speed = signed_speed_kmh(ego)
             location = ego.get_location()
             world_actors = world.get_actors()
             obstacle_actors = (
@@ -1477,13 +1483,19 @@ def main():
                 ))
                 model_time_run += args.fixed_delta
             if reverse_recovery_active:
-                throttle = 0.18 if speed < MAX_REVERSE_SPEED_KMH else 0.0
+                throttle = (
+                    REVERSE_RECOVERY_THROTTLE
+                    if speed < MAX_REVERSE_SPEED_KMH
+                    else 0.0
+                )
                 brake = 0.0 if speed < MAX_REVERSE_SPEED_KMH else 0.5
                 ego.apply_control(carla.VehicleControl(
                     throttle=throttle,
                     steer=reverse_steer,
                     brake=brake,
                     reverse=True,
+                    manual_gear_shift=True,
+                    gear=-1,
                 ))
             elif failsafe_active:
                 safety_stop_frames += 1
@@ -1561,7 +1573,8 @@ def main():
                 edge_latency_ms = ""
                 edge_using_fallback = ""
                 remaining_route_m = ""
-            reverse_control_applied = bool(ego.get_control().reverse)
+            applied_control = ego.get_control()
+            reverse_control_applied = bool(applied_control.reverse)
             telemetry_writer.writerow([
                 round(sim_time_run, 2),
                 int(world_frame),
@@ -1569,6 +1582,7 @@ def main():
                 int(sensor_lag),
                 mode_name,
                 round(speed, 3),
+                round(signed_speed, 3),
                 "" if steer_autopilot is None else round(steer_autopilot, 4),
                 round(steer_raw, 4),
                 "" if navigation_steer is None else round(navigation_steer, 4),
@@ -1603,6 +1617,9 @@ def main():
                 round(reverse_distance_m, 2),
                 int(reverse_recovery_active),
                 int(reverse_control_applied),
+                int(applied_control.gear),
+                int(applied_control.manual_gear_shift),
+                int(applied_control.hand_brake),
                 "" if reverse_lidar_clearance_m is None else round(reverse_lidar_clearance_m, 2),
                 "" if reverse_sonar_clearance_m is None else round(reverse_sonar_clearance_m, 2),
                 "" if reverse_actor_clearance_m is None else round(reverse_actor_clearance_m, 2),
@@ -1638,8 +1655,8 @@ def main():
             )
             if reverse_recovery_active:
                 safety_text = (
-                    f"REVERSE {throttle:.2f}/{brake:.2f} | "
-                    f"moved {reverse_distance_m:.1f}m"
+                    f"REVERSE gear {applied_control.gear} | "
+                    f"throttle {throttle:.2f} | {signed_speed:+.1f} km/h"
                 )
             elif reverse_recovery_blocked:
                 safety_text = f"REVERSE BLOCKED | {reverse_recovery_reason}"

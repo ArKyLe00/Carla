@@ -20,7 +20,7 @@ It runs real-time perception, steering inference, and collision-avoidance brakin
 ```
 
 ### Key Features
-* **Safety-First Edge Split:** YOLOv8 obstacle emergency braking (`< 5.0 m`) and neural steering run 100% locally at full CARLA FPS.
+* **Safety-First Edge Split:** YOLOv8 obstacle emergency braking and neural steering run 100% locally at full CARLA FPS. Braking distance is calculated from speed, reaction time, and configured deceleration.
 * **Hybrid Edge Streaming with Local Failsafe (`EdgeNavClient`):** Streams per-tick navigation instructions over persistent HTTP keep-alive (`--edge-timeout`, default `60 ms`). If Node 2 disconnects or lags, Node 1 seamlessly switches to its locally cached route (`FALLBACK`).
 * **Local Dynamic Physarum Fallback:** If Node 1 is launched without `--edge-nav-url`, `RoadRouter` uses the local `DynamicPhysarumSolver` (`OfflineCacheRouter`) directly instead of CARLA's legacy A* planner.
 * **Third-Person Chase View:** The display camera follows behind and above the vehicle, while a separate forward-facing camera remains dedicated to perception and driving models.
@@ -58,6 +58,8 @@ CARLA_Driving_Module/
 ```bash
 python live_demo.py --edge-nav-url http://<NODE2_IP>:8000
 ```
+
+With an active route, steering defaults to `nav_only`; the KITTI steering model does not receive lane-marking pixels or lane-boundary labels. Use `--edge-steer-mode blend` only for experiments until it is trained and validated on CARLA lane-following data.
 
 ## Running Tests
 

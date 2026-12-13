@@ -133,15 +133,24 @@ class TestModelNavigation(unittest.TestCase):
             args = parse_args()
 
         self.assertIsNone(args.edge_nav_url)
+        self.assertEqual(args.edge_steer_mode, "nav_only")
         self.assertFalse(args.start_autopilot)
 
         with patch(
             "sys.argv",
-            ["live_demo.py", "--edge-nav-url", "http://127.0.0.1:8000", "--start-model"],
+            [
+                "live_demo.py",
+                "--edge-nav-url",
+                "http://127.0.0.1:8000",
+                "--edge-steer-mode",
+                "blend",
+                "--start-model",
+            ],
         ):
             args = parse_args()
 
         self.assertEqual(args.edge_nav_url, "http://127.0.0.1:8000")
+        self.assertEqual(args.edge_steer_mode, "blend")
         self.assertFalse(args.start_autopilot)
 
 

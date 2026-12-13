@@ -14,6 +14,7 @@ from CARLA.EdgeNodeCar.CAR.live_demo import (
     reverse_recovery_steer,
     route_clears_obstacle,
     should_apply_emergency_brake,
+    signed_speed_kmh,
     traffic_light_status,
 )
 
@@ -160,6 +161,21 @@ class TestLiveDemoSafety(unittest.TestCase):
         self.assertFalse(reverse_recovery_has_stalled(1.0, 0.15))
         self.assertTrue(reverse_recovery_has_stalled(1.0, 0.0))
 
+    def test_signed_speed_reports_forward_and_reverse_motion(self):
+        vehicle = SimpleNamespace(
+            get_velocity=lambda: SimpleNamespace(x=-1.0, y=0.0, z=0.0),
+            get_transform=lambda: SimpleNamespace(
+                rotation=SimpleNamespace(yaw=0.0)
+            ),
+        )
+        self.assertAlmostEqual(signed_speed_kmh(vehicle), -3.6)
+
+        vehicle.get_velocity = lambda: SimpleNamespace(x=0.0, y=1.0, z=0.0)
+        vehicle.get_transform = lambda: SimpleNamespace(
+            rotation=SimpleNamespace(yaw=90.0)
+        )
+        self.assertAlmostEqual(signed_speed_kmh(vehicle), 3.6)
+
     def test_only_fixed_obstacles_are_added_to_route_costs(self):
         self.assertTrue(
             is_fixed_obstacle(SimpleNamespace(is_static_environment=True))
@@ -194,15 +210,26 @@ class TestLiveDemoSafety(unittest.TestCase):
         self.assertIsNotNone(d_front)
         self.assertAlmostEqual(d_front, 3.0)
 
-    def test_emergency_brake_activates_at_five_metres_and_releases_with_hysteresis(self):
-        self.assertTrue(should_apply_emergency_brake(False, 5.0))
-        self.assertFalse(should_apply_emergency_brake(False, 5.01))
-        self.assertTrue(should_apply_emergency_brake(True, 5.8))
-        self.assertFalse(should_apply_emergency_brake(True, 6.01))
+    def test_emergency_brake_uses_stopping_distance_and_small_release_hysteresis(self):
+        self.assertAlmostEqual(required_braking_distance(0.0), 0.0)
+        self.assertAlmostEqual(required_braking_distance(36.0), 20.0)
+        self.assertTrue(should_apply_emergency_brake(False, 0.0))
+        self.assertFalse(should_apply_emergency_brake(False, 0.01))
+        self.assertTrue(should_apply_emergency_brake(True, 0.5))
+        self.assertFalse(should_apply_emergency_brake(True, 0.51))
         self.assertFalse(should_apply_emergency_brake(True, None))
-        self.assertGreater(required_braking_distance(36.0), required_braking_distance(0.0))
-        self.assertTrue(should_apply_emergency_brake(False, 15.0, speed_kmh=36.0))
-        self.assertFalse(should_apply_emergency_brake(False, 23.0, speed_kmh=36.0))
+        self.assertTrue(
+            should_apply_emergency_brake(False, 20.0, speed_kmh=36.0)
+        )
+        self.assertFalse(
+            should_apply_emergency_brake(False, 20.01, speed_kmh=36.0)
+        )
+        self.assertTrue(
+            should_apply_emergency_brake(True, 20.4, speed_kmh=36.0)
+        )
+        self.assertFalse(
+            should_apply_emergency_brake(True, 20.51, speed_kmh=36.0)
+        )
 
     def test_static_environment_index_finds_nearby_map_obstacles(self):
         bounds = SimpleNamespace(
