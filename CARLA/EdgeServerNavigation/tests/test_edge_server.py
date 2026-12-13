@@ -1,4 +1,4 @@
-"""Unit and integration tests for Edge Node 2 server and offline cache router."""
+"""Tests for EdgeServerNavigation and its offline cache router."""
 
 import json
 import unittest
@@ -185,7 +185,7 @@ class TestEdgeNavigationServer(unittest.TestCase):
         self.assertEqual(new_plan["status"], "SUCCESS")
         self.assertGreater(new_plan["waypoint_count"], 10)
 
-        # Next /navigation/step automatically pushes new_waypoints + new_destination to Node 1
+        # The next navigation step pushes updated waypoints and destination to EdgeNodeCar.
         step_res = self.client.post(
             "/navigation/step",
             json={
@@ -213,7 +213,7 @@ class TestEdgeNavigationServer(unittest.TestCase):
         self.assertIn("roadLevelSelect", dash.text)
 
     def test_fixed_start_wait_then_confirm_starts_car(self):
-        # 1. Node 1 spawns at fixed start and waits for user destination
+        # EdgeNodeCar starts at a fixed location and waits for a user destination.
         init_res = self.client.post(
             "/plan_route",
             json={"map_name": "Town04", "origin": [0.0, 0.0, 0.0], "wait_for_destination": True},
@@ -286,7 +286,7 @@ class TestEdgeNavigationServer(unittest.TestCase):
         self.assertEqual(obs_res.json()["active_obstacles"], 1)
         self.assertGreaterEqual(obs_res.json()["replanned_sessions"], 1)
 
-        # Next step pushes the weighted detour to Node 1
+        # The next step pushes the weighted detour to EdgeNodeCar.
         step_res = self.client.post(
             "/navigation/step",
             json={"route_id": route_id, "x": 0.0, "y": 0.0, "yaw_deg": 0.0, "speed_kmh": 15.0},

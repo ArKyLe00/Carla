@@ -1,6 +1,6 @@
-"""Edge Node 2: Lightweight Distributed Navigation & Mission Server.
+"""EdgeServerNavigation: Lightweight Distributed Navigation & Mission Server.
 
-Receives the vehicle's current standing location + destination from Node 1,
+Receives the vehicle's current location and destination from EdgeNodeCar,
 computes exact weighted shortest routes over reconstructed road caches, serves real-time navigation instructions (steer,
 speed hints, maneuver, arrival FSM, warm-started replanning), and hosts a live
 mobile/web dashboard (/dashboard) with tap-anywhere destination picking.
@@ -52,7 +52,7 @@ class NavigationSession:
 
 
 app = FastAPI(
-    title="CARLA Edge Node 2 - Forward-Only Navigation Server",
+    title="EdgeServerNavigation - Forward-Only Navigation Server",
     version="2.0.0",
     description="Distributed Edge AI navigation server using exact weighted shortest-path routing.",
 )
@@ -128,7 +128,7 @@ def root():
 def health():
     return {
         "status": "ONLINE",
-        "service": "Node 2 Edge Navigation Server",
+        "service": "EdgeServerNavigation",
         "algorithm": ROUTING_ALGORITHM,
         "loaded_map": router._cached_map_key,
         "active_sessions": len(sessions),

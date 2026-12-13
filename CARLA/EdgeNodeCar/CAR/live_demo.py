@@ -155,13 +155,13 @@ def parse_args():
     parser.add_argument("--destination", nargs=2, type=float, default=None, metavar=("X", "Y"),
                         help="optional explicit destination world coordinates X Y (default: snaps to minimap destination)")
     parser.add_argument("--edge-nav-url", default=None,
-                        help="Node 2 Edge Navigation Server URL (e.g. http://192.168.1.50:8000 or http://127.0.0.1:8000)")
+                        help="EdgeServerNavigation URL (e.g. http://192.168.1.50:8000 or http://127.0.0.1:8000)")
     parser.add_argument("--edge-steer-mode", choices=("blend", "nav_only", "model_only"), default="nav_only",
-                        help="how Node 1 combines model steering with Node 2 nav_steer (default: nav_only)")
+                        help="how EdgeNodeCar combines model steering with EdgeServerNavigation nav_steer (default: nav_only)")
     parser.add_argument("--edge-timeout", type=float, default=0.06,
                         help="per-tick timeout in seconds before falling back to local cached route (default: 0.06)")
     parser.add_argument("--edge-step-stride", type=int, default=1,
-                        help="query Node 2 every N ticks (default: 1 = every tick)")
+                        help="query EdgeServerNavigation every N ticks (default: 1 = every tick)")
     return parser.parse_args()
 
 
@@ -849,18 +849,18 @@ def main():
                             minimap.set_destination(*edge_plan.destination)
                             minimap.set_route(edge_plan.polyline_2d, edge_plan.total_distance_m)
                         print(
-                            f"[edge-node2] Connected to {args.edge_nav_url} | "
+                            f"[EdgeServerNavigation] Connected to {args.edge_nav_url} | "
                             f"route_id={edge_plan.route_id}, {len(edge_plan.polyline_2d)} waypoints, "
                             f"{edge_plan.total_distance_m:.1f} m to ({edge_plan.destination[0]:.1f}, {edge_plan.destination[1]:.1f})"
                         )
                     else:
                         print(
-                            f"[edge-node2] Connected to {args.edge_nav_url} | "
+                            f"[EdgeServerNavigation] Connected to {args.edge_nav_url} | "
                             f"route_id={edge_plan.route_id} | Waiting for destination selection on /dashboard..."
                         )
                     route_active = True
                 else:
-                    print(f"[edge-node2] Warning: Edge server returned no route; falling back to local router")
+                    print("[EdgeServerNavigation] Warning: no route returned; falling back to local router")
                     edge_client.close()
                     edge_client = None
 

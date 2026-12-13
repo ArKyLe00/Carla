@@ -1,4 +1,4 @@
-"""Pydantic schemas for the Edge Node 2 navigation server."""
+"""Pydantic schemas for EdgeServerNavigation."""
 
 from __future__ import annotations
 

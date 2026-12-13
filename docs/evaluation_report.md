@@ -56,7 +56,7 @@ Define fallback rate as fallback navigation responses divided by navigation-step
 
 | Evaluation | Required runs and measures | Current evidence/status |
 |---|---|---|
-| Config A/B | At least five matched runs each, with and without `--edge-nav-url`; per-tick route latency, Node 1 CPU use, mean/max cross-track error, completion time, collisions | Not measured. There are no matched controls or completed fixed-route runs. New CSVs record edge latency/fallback, but not CPU or cross-track error. |
+| Config A/B | At least five matched runs each, with and without `--edge-nav-url`; per-tick route latency, EdgeNodeCar CPU use, mean/max cross-track error, completion time, collisions | Not measured. There are no matched controls or completed fixed-route runs. New CSVs record edge latency/fallback, but not CPU or cross-track error. |
 | Steering ablation | At least five matched runs for `blend`, `nav_only`, and `model_only`; cross-track error, steering-command jerk, lane invasions, completion | Not measured. The three modes are available through `--edge-steer-mode`; the current CSV does not log the required cross-track or jerk series. |
 | Safety scenarios | Stopped lead car, crossing pedestrian, and red-light runner at 15, 25, and 40 km/h, with multiple declared seeds; minimum gap and collisions | Not measured. There is no checked-in repeatable scenario harness or scenario-seed record. Collision totals in historical logs alone do not measure minimum gap. |
 | Physarum benchmark | At least 30 declared route pairs, mean ± standard deviation, and a second map (Town01 or Town10) | Not measured. Current checked-in routing data supports Town04 only; Town04_Opt is not an independent map. |

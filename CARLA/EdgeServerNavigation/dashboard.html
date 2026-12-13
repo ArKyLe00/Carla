@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>CARLA Navigation — Node 2</title>
+  <title>EdgeServerNavigation — CARLA Navigation</title>
   <style>
     :root {
       --bg: #f5f6f8;
@@ -224,7 +224,7 @@
     <div class="header">
       <div>
         <div class="title">CARLA Navigation</div>
-        <div id="mapLabel" class="subtitle">Waiting for Node 1...</div>
+        <div id="mapLabel" class="subtitle">Waiting for EdgeNodeCar...</div>
       </div>
       <span id="stateBadge" class="badge">WAITING</span>
     </div>
@@ -389,7 +389,7 @@
         mapRoads = [];
         roadPaths = [];
         document.getElementById("mapHint").textContent = `Map unavailable: ${e.message}`;
-        document.getElementById("toast").textContent = "Could not load the road network from the Edge Node.";
+        document.getElementById("toast").textContent = "Could not load the road network from EdgeServerNavigation.";
         drawMap();
       }
     }
@@ -401,7 +401,7 @@
         ctx.fillStyle = "#656d76";
         ctx.font = "15px -apple-system, BlinkMacSystemFont, sans-serif";
         ctx.textAlign = "center";
-        ctx.fillText("Start Node 1 (live_demo.py) to view live map", canvas.width / 2, canvas.height / 2);
+        ctx.fillText("Start EdgeNodeCar (live_demo.py) to view live map", canvas.width / 2, canvas.height / 2);
         return;
       }
 
@@ -500,7 +500,7 @@
     async function sendDestination(destCoords) {
       const toast = document.getElementById("toast");
       if (!latestState || !latestState.active) {
-        toast.textContent = "Wait for Node 1 to start first.";
+        toast.textContent = "Wait for EdgeNodeCar to start first.";
         return;
       }
       toast.textContent = "Planning route...";
@@ -604,7 +604,7 @@
         if (!data.active) {
           badge.textContent = "WAITING";
           badge.className = "badge";
-          document.getElementById("mapLabel").textContent = "Waiting for Node 1...";
+          document.getElementById("mapLabel").textContent = "Waiting for EdgeNodeCar...";
         } else {
           if (data.map_name && data.map_name !== loadedMap && Date.now() >= mapLoadRetryAt) {
             await loadMapRoads(data.map_name);
@@ -632,7 +632,7 @@
         const badge = document.getElementById("stateBadge");
         badge.textContent = "DISCONNECTED";
         badge.className = "badge blocked";
-        document.getElementById("mapLabel").textContent = "Edge Node disconnected";
+        document.getElementById("mapLabel").textContent = "EdgeServerNavigation disconnected";
         document.getElementById("toast").textContent = `Telemetry unavailable: ${e.message}`;
         drawMap();
       }

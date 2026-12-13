@@ -44,7 +44,7 @@ if (Test-Path $venvPython -PathType Leaf) {
     }
 }
 
-Write-Host "Installing dependencies for the driving client and Edge Node..."
+Write-Host "Installing dependencies for EdgeNodeCar and EdgeServerNavigation..."
 & $venvPython -m pip install --upgrade pip
 if ($LASTEXITCODE -ne 0) {
     throw "Could not upgrade pip."

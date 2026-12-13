@@ -1,6 +1,8 @@
-# CARLA Edge Navigation Server
+# EdgeServerNavigation
 
-The Edge Node serves the map dashboard and calculates routes for the CARLA driving client. Its cached Town04 road geometry is exposed in full to the dashboard and converted into a directed, weighted graph for routing.
+EdgeServerNavigation serves the map dashboard and calculates routes for
+EdgeNodeCar. Its cached Town04 road geometry is exposed in full to the dashboard
+and converted into a directed, weighted graph for routing.
 
 ## Routing
 
@@ -16,7 +18,8 @@ From the repository root, use the launcher:
 .\.venv\Scripts\python.exe run.py 2
 ```
 
-The dashboard URL is printed by the launcher. The Edge Node serves `/dashboard`, `/health`, `/maps`, and `/map_roads/{map_name}`.
+The dashboard URL is printed by the launcher. EdgeServerNavigation serves
+`/dashboard`, `/health`, `/maps`, and `/map_roads/{map_name}`.
 
 ## Tests
 

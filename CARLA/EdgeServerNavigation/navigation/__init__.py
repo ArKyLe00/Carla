@@ -1,4 +1,4 @@
-"""Navigation package for Edge Node 2."""
+"""Navigation package for EdgeServerNavigation."""
 
 from navigation.gps_tracker import GPSTracker
 from navigation.offline_router import OfflineCacheRouter, infer_maneuver
