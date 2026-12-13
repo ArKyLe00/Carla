@@ -67,13 +67,14 @@ With an active route, steering defaults to `nav_only`; the KITTI steering model 
 
 ## Training lane-aware steering
 
-The training pipeline uses synchronized manual CARLA demonstrations to learn
-steering, throttle, and brake from RGB, depth, semantic, LiDAR, radar, and
-vehicle-state inputs. It records lane offset, lane width, and on-road metadata
-for analysis; these lane fields are not currently model inputs or targets.
-Forward and reverse behaviors use separate datasets/checkpoints. The reverse
-collector faces its sensors rearward, caps speed at 4 km/h, and applies a rear
-clearance interlock; the model does not select reverse gear.
+The training pipeline uses synchronized CARLA data to learn steering,
+throttle, and brake from RGB, depth, semantic, LiDAR, radar, and vehicle-state
+inputs. Traffic Manager autopilot is the default source for forward lane
+training data. Lane offset, lane width, and on-road status are recorded as
+metadata, not model inputs or targets. Manual control requires confirmation and
+uses a third-person chase camera. Forward and reverse behaviors use separate
+datasets/checkpoints. Reverse collection caps speed at 4 km/h and applies a
+rear-clearance interlock; the model does not select reverse gear.
 
 See the training guide for the full workflow and linked details:
 [data collection and recorded fields](../training/README.md#collecting-data),

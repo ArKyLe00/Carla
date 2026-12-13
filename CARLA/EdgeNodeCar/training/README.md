@@ -1,10 +1,11 @@
 # CARLA control-model training
 
-These scripts collect synchronized CARLA demonstrations and train the existing
-multimodal `FusedControlModel` (RGB, depth, semantic segmentation, LiDAR, radar,
-and vehicle state). The RGB and semantic inputs let the model learn from road
-edges and lane markings; steering and pedal targets come from keyboard
-demonstrations rather than CARLA autopilot.
+These scripts collect synchronized CARLA data and train the multimodal
+`FusedControlModel` (RGB, depth, semantic segmentation, LiDAR, radar, and
+vehicle state). CARLA Traffic Manager autopilot is the default control source;
+the model learns to reproduce its steering, throttle, and brake. Manual
+collection is optional and requires an explicit confirmation before the vehicle
+is spawned.
 
 ## Requirements
 
@@ -16,40 +17,45 @@ demonstrations rather than CARLA autopilot.
 
 ## Collecting data
 
-[`collect_data.py`](./collect_data.py) manually records synchronized
-demonstrations. It captures RGB, depth, semantic segmentation, LiDAR, radar,
-and vehicle state, plus the applied steering, throttle, and brake. It also
-stores lane offset, lane width, on-road status, road ID, and lane ID as
-metadata. The current model does not use those lane fields as inputs or
-targets; it learns the demonstrated control values from the sensor and vehicle
-state inputs.
+[`collect_data.py`](./collect_data.py) records synchronized RGB, depth,
+semantic segmentation, LiDAR, radar, and vehicle state, plus the applied
+steering, throttle, and brake. By default, CARLA Traffic Manager drives the
+vehicle. The collector stores lane offset, lane width, on-road status, road ID,
+and lane ID as metadata. The current model does not use those lane fields as
+inputs or targets; it learns the control values from the sensor and vehicle
+state inputs. Each manifest row records whether its controls came from
+`autopilot` or confirmed `manual` mode.
 
 From the repository root in PowerShell, collect three forward episodes:
 
 ```powershell
-.\.venv\Scripts\python.exe CARLA\EdgeNodeCar\training\master.py collect --episodes 3 --behavior forward
+.\.venv\Scripts\python.exe CARLA\EdgeNodeCar\training\master.py collect --episodes 3 --behavior forward --control-mode autopilot --town Town10HD_Opt --spawn-index 0 --max-seconds 45 --dataset-dir CARLA\EdgeNodeCar\training\data\lane_following_autopilot
 ```
 
-For a lane-following dataset, manually demonstrate lane keeping across varied
-routes and spawn points, and save it separately:
+The master command uses successive spawn indices for the episodes. For manual
+collection, explicitly select `--control-mode manual`; the collector asks for
+confirmation before spawning the vehicle and shows a third-person camera
+behind and above it. The recorded model input remains the forward-facing
+training sensor:
 
 ```powershell
-.\.venv\Scripts\python.exe CARLA\EdgeNodeCar\training\master.py collect --episodes 3 --behavior forward --dataset-dir CARLA\EdgeNodeCar\training\data\lane_following
+.\.venv\Scripts\python.exe CARLA\EdgeNodeCar\training\collect_data.py --behavior forward --control-mode manual --spawn-index 0
 ```
 
-The collector opens an OpenCV window. Use **W** to raise throttle, **S** to
-increase braking, **A/D** to steer, **X** to center steering, **E** to release
-pedals, **Space** for full braking, and **Q** to finish an episode. Each episode
-starts a fresh vehicle at `--spawn-index`; choose a suitable spawn point with
-`--spawn-index N`. Samples are synchronized and downsampled at 160x90.
+In confirmed manual mode, use **W** to raise throttle, **S** to increase
+braking, **A/D** to steer, **X** to center steering, **E** to release pedals,
+**Space** for full braking, and **Q** to finish. In autopilot mode, **Q** ends
+the current episode; `--max-seconds` can end it automatically. Each episode
+starts a fresh vehicle at its spawn index. Samples are synchronized and
+downsampled at 160x90.
 
 The master command runs the collector once per episode. To collect individual
 episodes directly, use [`collect_data.py`](./collect_data.py); each run gets a
 timestamped episode ID by default and appends to that dataset's manifest:
 
 ```powershell
-.\.venv\Scripts\python.exe CARLA\EdgeNodeCar\training\collect_data.py --behavior forward --spawn-index 0
-.\.venv\Scripts\python.exe CARLA\EdgeNodeCar\training\collect_data.py --behavior forward --spawn-index 1
+.\.venv\Scripts\python.exe CARLA\EdgeNodeCar\training\collect_data.py --behavior forward --control-mode autopilot --town Town10HD_Opt --spawn-index 0 --max-seconds 45
+.\.venv\Scripts\python.exe CARLA\EdgeNodeCar\training\collect_data.py --behavior forward --control-mode autopilot --town Town10HD_Opt --spawn-index 50 --max-seconds 45
 ```
 
 Use options such as `--host`, `--port`, `--town`, `--sample-every`, and
@@ -68,7 +74,7 @@ collection for a separate lane-following dataset:
 
 ```powershell
 .\.venv\Scripts\python.exe CARLA\EdgeNodeCar\training\master.py train --behavior forward
-.\.venv\Scripts\python.exe CARLA\EdgeNodeCar\training\master.py train --behavior forward --dataset-dir CARLA\EdgeNodeCar\training\data\lane_following
+.\.venv\Scripts\python.exe CARLA\EdgeNodeCar\training\master.py train --behavior forward --dataset-dir CARLA\EdgeNodeCar\training\data\lane_following_autopilot
 ```
 
 You can also train directly from a manifest:
@@ -97,6 +103,7 @@ speed cap, and a rear-clearance interlock:
 
 ```powershell
 .\.venv\Scripts\python.exe CARLA\EdgeNodeCar\training\master.py all --episodes 3 --behavior reverse `
+  --control-mode manual `
   --dataset-dir CARLA\EdgeNodeCar\training\data\reverse
 ```
 

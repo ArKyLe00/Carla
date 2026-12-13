@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -9,7 +10,11 @@ from CARLA.EdgeNodeCar.CAR.fused_control_model import (
     FusedSteeringController,
     STATE_FEATURES,
 )
-from CARLA.EdgeNodeCar.training.collect_data import write_sample
+from CARLA.EdgeNodeCar.training.collect_data import (
+    confirm_manual_controls,
+    parse_args as parse_collection_args,
+    write_sample,
+)
 from CARLA.EdgeNodeCar.training.train_model import (
     compute_state_normalisation,
     split_behavior_rows,
@@ -17,6 +22,20 @@ from CARLA.EdgeNodeCar.training.train_model import (
 
 
 class TestTrainingPipeline(unittest.TestCase):
+    def test_collection_defaults_to_carla_autopilot(self):
+        with patch("sys.argv", ["collect_data.py"]):
+            args = parse_collection_args()
+
+        self.assertEqual(args.control_mode, "autopilot")
+
+    def test_manual_collection_requires_explicit_confirmation(self):
+        with patch("builtins.input", return_value="no"):
+            with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                confirm_manual_controls()
+
+        with patch("builtins.input", return_value="yes"):
+            confirm_manual_controls()
+
     def test_collector_writes_a_manifest_compatible_sample(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

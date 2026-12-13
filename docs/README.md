@@ -62,10 +62,11 @@ The launcher suppresses routine Uvicorn HTTP access logs while leaving startup a
 
 ## Collect data and train a steering model
 
-The driving module can collect synchronized manual demonstrations in CARLA and
-train separate forward and reverse multimodal control models. Each sample
+The driving module can collect synchronized CARLA driving data and train
+separate forward and reverse multimodal control models. Traffic Manager
+autopilot is the default control source for forward lane-following data. Each sample
 contains camera, depth, semantic, LiDAR, radar, and vehicle-state data alongside
-the demonstrated steering, throttle, and brake. Lane position and road-status
+its steering, throttle, and brake. Lane position and road-status
 metadata are recorded too, but are not currently model inputs or training
 targets. Training holds out complete episodes for validation, rather than
 splitting adjacent frames between training and validation.
@@ -73,7 +74,8 @@ splitting adjacent frames between training and validation.
 Reverse demonstrations use rear-facing sensors and a low-speed clearance
 interlock; reverse gear and clearance checks remain safety-controlled. Read the
 detailed guide for prerequisites, the data-collection process and controls,
-exact commands, output paths, and evaluation cautions:
+the manual-mode confirmation and chase camera, exact commands, output paths,
+and evaluation cautions:
 
 - [What the collector records and how to collect demonstrations](../CARLA/EdgeNodeCar/training/README.md#collecting-data)
 - [Forward model training commands and validation](../CARLA/EdgeNodeCar/training/README.md#training-the-forward-model)

@@ -24,6 +24,12 @@ def parse_args():
     parser.add_argument("--port", type=int, default=2000)
     parser.add_argument("--town", default="Town04")
     parser.add_argument("--spawn-index", type=int, default=0)
+    parser.add_argument(
+        "--control-mode",
+        choices=("autopilot", "manual"),
+        default="autopilot",
+    )
+    parser.add_argument("--tm-port", type=int, default=8000)
     parser.add_argument("--fixed-delta", type=float, default=0.05)
     parser.add_argument("--sample-every", type=int, default=5)
     parser.add_argument("--max-seconds", type=float, default=0.0)
@@ -52,8 +58,10 @@ def run_collection(args):
             "--host", args.host,
             "--port", str(args.port),
             "--town", args.town,
-            "--spawn-index", str(args.spawn_index),
+            "--spawn-index", str(args.spawn_index + index),
             "--behavior", args.behavior,
+            "--control-mode", args.control_mode,
+            "--tm-port", str(args.tm_port),
             "--output-dir", str(dataset_dir),
             "--episode-id", episode_id,
             "--fixed-delta", str(args.fixed_delta),

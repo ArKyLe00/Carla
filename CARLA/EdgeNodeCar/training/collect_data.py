@@ -1,4 +1,4 @@
-"""Collect synchronized manual CARLA driving demonstrations."""
+"""Collect synchronized CARLA driving data with autopilot or confirmed manual control."""
 
 import argparse
 from datetime import datetime
@@ -39,6 +39,13 @@ def parse_args():
     parser.add_argument("--spawn-index", type=int, default=0)
     parser.add_argument("--behavior", choices=("forward", "reverse"), default="forward")
     parser.add_argument(
+        "--control-mode",
+        choices=("autopilot", "manual"),
+        default="autopilot",
+        help="use CARLA Traffic Manager by default, or request confirmed manual controls",
+    )
+    parser.add_argument("--tm-port", type=int, default=8000)
+    parser.add_argument(
         "--output-dir",
         type=Path,
         default=TRAINING_DIR / "data",
@@ -55,6 +62,21 @@ def parse_args():
     parser.add_argument("--max-speed-kmh", type=float, default=15.0)
     parser.add_argument("--min-rear-clearance-m", type=float, default=4.0)
     return parser.parse_args()
+
+
+def confirm_manual_controls():
+    print(
+        "Manual control was requested. Type 'yes' to confirm that you will "
+        "drive this episode."
+    )
+    try:
+        response = input("Confirm manual control? [yes/no]: ")
+    except EOFError as exc:
+        raise RuntimeError(
+            "Manual control requires an interactive confirmation."
+        ) from exc
+    if response.strip().casefold() != "yes":
+        raise RuntimeError("Manual collection cancelled; no vehicle was spawned.")
 
 
 def push_latest(sensor_queue, measurement):
@@ -85,6 +107,20 @@ def read_rgb_frame(sensor_queue, frame_number, timeout=5.0):
                 f"RGB camera frame mismatch: expected {frame_number}, "
                 f"got {measurement.frame}"
             )
+
+
+def read_latest_rgb_frame(sensor_queue):
+    measurement = None
+    while True:
+        try:
+            measurement = sensor_queue.get_nowait()
+        except queue.Empty:
+            break
+    if measurement is None:
+        return None
+    return np.frombuffer(
+        measurement.raw_data, dtype=np.uint8
+    ).reshape(measurement.height, measurement.width, 4)[..., :3].copy()
 
 
 def downsample_points(points, count):
@@ -186,6 +222,13 @@ def main():
         raise ValueError("--fixed-delta must be positive and --sample-every at least 1")
     if args.max_speed_kmh <= 0 or args.min_rear_clearance_m <= 0:
         raise ValueError("Speed and rear clearance limits must be positive")
+    if args.behavior == "reverse" and args.control_mode == "autopilot":
+        raise ValueError(
+            "CARLA autopilot collection supports forward behavior only; "
+            "use --control-mode manual for reverse after confirming."
+        )
+    if args.control_mode == "manual":
+        confirm_manual_controls()
 
     try:
         import carla
@@ -203,10 +246,11 @@ def main():
     if episode_root.exists():
         raise FileExistsError(f"Episode directory already exists: {episode_root}")
 
-    client = world = ego = None
+    client = world = ego = traffic_manager = None
     original_settings = None
-    fusion_rig = reverse_rig = rgb_sensor = None
+    fusion_rig = reverse_rig = rgb_sensor = display_sensor = None
     rgb_queue = queue.Queue(maxsize=2)
+    display_queue = queue.Queue(maxsize=2)
     completed_samples = 0
     try:
         client = carla.Client(args.host, args.port)
@@ -243,6 +287,9 @@ def main():
         settings.synchronous_mode = True
         settings.fixed_delta_seconds = args.fixed_delta
         world.apply_settings(settings)
+        if args.control_mode == "autopilot":
+            traffic_manager = client.get_trafficmanager(args.tm_port)
+            traffic_manager.set_synchronous_mode(True)
 
         spawn_points = world.get_map().get_spawn_points()
         if not spawn_points:
@@ -263,6 +310,8 @@ def main():
             ego_actor.destroy()
             raise TypeError("The selected blueprint did not spawn a CARLA vehicle")
         ego = ego_actor
+        if args.control_mode == "autopilot":
+            ego.set_autopilot(True, args.tm_port)
 
         direction = args.behavior
         fusion_rig = FusionSensorRig(
@@ -303,11 +352,42 @@ def main():
         rgb_sensor = rgb_actor
         rgb_sensor.listen(lambda measurement: push_latest(rgb_queue, measurement))
 
+        if args.control_mode == "manual":
+            display_blueprint = world.get_blueprint_library().find(
+                "sensor.camera.rgb"
+            )
+            for key, value in {
+                "image_size_x": 320,
+                "image_size_y": 180,
+                "fov": 90,
+                "sensor_tick": args.fixed_delta,
+            }.items():
+                display_blueprint.set_attribute(key, str(value))
+            display_actor = world.spawn_actor(
+                display_blueprint,
+                carla.Transform(
+                    carla.Location(x=-6.0, z=3.0),
+                    carla.Rotation(pitch=-12.0),
+                ),
+                attach_to=ego,
+            )
+            if not isinstance(display_actor, carla.Sensor):
+                display_actor.destroy()
+                raise TypeError("The chase camera blueprint did not spawn a sensor")
+            display_sensor = display_actor
+            display_sensor.listen(
+                lambda measurement: push_latest(display_queue, measurement)
+            )
+
         print(
-            f"Collecting {direction} demonstration {episode_id} on {active_town}. "
-            "OpenCV controls: W throttle +, S brake, A/D steer, X center, "
-            "E release, SPACE full brake, Q finish."
+            f"Collecting {direction} {args.control_mode} episode {episode_id} "
+            f"on {active_town}. Press Q to finish."
         )
+        if args.control_mode == "manual":
+            print(
+                "Manual controls: W throttle +, S brake, A/D steer, X center, "
+                "E release, SPACE full brake."
+            )
         print(
             "Reverse sessions are limited to 4 km/h and stop if rear clearance "
             "is unavailable or below the configured threshold."
@@ -321,6 +401,8 @@ def main():
         steer = throttle = 0.0
         brake = 1.0 if direction == "reverse" else 0.0
         frames = 0
+        for _ in range(3):
+            world.tick()
         started_at = time.perf_counter()
         frame_number = world.tick()
         rgb = read_rgb_frame(rgb_queue, frame_number)
@@ -351,75 +433,108 @@ def main():
                     and rear_clearance >= args.min_rear_clearance_m
                 )
 
-            display = cv2.resize(rgb, (960, 540), interpolation=cv2.INTER_LINEAR)
-            info = (
-                f"{direction.upper()} | {current_speed:.1f} km/h | "
-                f"steer {steer:+.2f} throttle {throttle:.2f} brake {brake:.2f}"
-            )
-            cv2.putText(
-                display, info, (16, 32), cv2.FONT_HERSHEY_SIMPLEX,
-                0.7, (0, 255, 0), 2, cv2.LINE_AA,
-            )
-            if direction == "reverse":
-                clearance_text = (
-                    "rear clearance unavailable"
-                    if rear_clearance is None
-                    else f"rear clearance {rear_clearance:.1f} m"
+            if args.control_mode == "autopilot":
+                if traffic_manager is None:
+                    raise RuntimeError(
+                        "Traffic Manager is unavailable in autopilot mode"
+                    )
+                speed_limit = float(ego.get_speed_limit())
+                speed_difference = (
+                    100.0 * (1.0 - args.max_speed_kmh / speed_limit)
+                    if speed_limit > 0
+                    else 100.0
+                )
+                traffic_manager.vehicle_percentage_speed_difference(
+                    ego, max(0.0, min(100.0, speed_difference))
+                )
+                control = ego.get_control()
+                steer = float(control.steer)
+                throttle = float(control.throttle)
+                brake = float(control.brake)
+            else:
+                display_rgb = read_latest_rgb_frame(display_queue)
+                if display_rgb is None:
+                    display_rgb = rgb
+                display = cv2.resize(
+                    display_rgb, (960, 540), interpolation=cv2.INTER_LINEAR
+                )
+                info = (
+                    f"MANUAL | {current_speed:.1f} km/h | "
+                    f"steer {steer:+.2f} throttle {throttle:.2f} brake {brake:.2f}"
                 )
                 cv2.putText(
-                    display, clearance_text, (16, 64),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7,
-                    (0, 0, 255) if not reverse_safe else (0, 255, 0),
-                    2, cv2.LINE_AA,
+                    display, info, (16, 32), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.7, (0, 255, 0), 2, cv2.LINE_AA,
                 )
-            cv2.imshow("CARLA training collector", display)
-            key = cv2.waitKeyEx(1)
-            key_char = key & 0xFF
-            if key_char == ord("q"):
-                break
-            if key_char in (ord("a"), ord("A")):
-                steer = max(-1.0, steer - 0.05)
-            elif key_char in (ord("d"), ord("D")):
-                steer = min(1.0, steer + 0.05)
-            elif key_char in (ord("x"), ord("X")):
-                steer = 0.0
-            elif key_char in (ord("w"), ord("W")):
-                throttle = min(0.35, throttle + 0.05)
-                brake = 0.0
-            elif key_char in (ord("s"), ord("S")):
-                throttle = 0.0
-                brake = min(0.75, brake + 0.1)
-            elif key_char in (ord("e"), ord("E")):
-                throttle = 0.0
-                brake = 0.0
-            elif key_char == 32:
-                throttle = 0.0
-                brake = 1.0
+                cv2.imshow("CARLA training collector", display)
+                key = cv2.waitKeyEx(1)
+                key_char = key & 0xFF
+                if key_char == ord("q"):
+                    break
+                if key_char in (ord("a"), ord("A")):
+                    steer = max(-1.0, steer - 0.05)
+                elif key_char in (ord("d"), ord("D")):
+                    steer = min(1.0, steer + 0.05)
+                elif key_char in (ord("x"), ord("X")):
+                    steer = 0.0
+                elif key_char in (ord("w"), ord("W")):
+                    throttle = min(0.35, throttle + 0.05)
+                    brake = 0.0
+                elif key_char in (ord("s"), ord("S")):
+                    throttle = 0.0
+                    brake = min(0.75, brake + 0.1)
+                elif key_char in (ord("e"), ord("E")):
+                    throttle = 0.0
+                    brake = 0.0
+                elif key_char == 32:
+                    throttle = 0.0
+                    brake = 1.0
 
-            if args.max_seconds and time.perf_counter() - started_at >= args.max_seconds:
-                break
+                if args.max_seconds and time.perf_counter() - started_at >= args.max_seconds:
+                    break
 
-            active_brake = brake
-            active_throttle = throttle
-            max_speed = (
-                min(args.max_speed_kmh, 4.0)
-                if direction == "reverse"
-                else args.max_speed_kmh
-            )
-            if current_speed > max_speed:
-                active_throttle = 0.0
-                active_brake = max(active_brake, 0.5 if direction == "reverse" else 0.25)
-            if direction == "reverse" and not reverse_safe:
-                active_throttle = 0.0
-                active_brake = 1.0
-            control = carla.VehicleControl(
-                throttle=float(active_throttle),
-                steer=float(steer),
-                brake=float(active_brake),
-                reverse=direction == "reverse",
-                manual_gear_shift=direction == "reverse",
-                gear=-1 if direction == "reverse" else 0,
-            )
+                active_brake = brake
+                active_throttle = throttle
+                max_speed = (
+                    min(args.max_speed_kmh, 4.0)
+                    if direction == "reverse"
+                    else args.max_speed_kmh
+                )
+                if current_speed > max_speed:
+                    active_throttle = 0.0
+                    active_brake = max(
+                        active_brake, 0.5 if direction == "reverse" else 0.25
+                    )
+                if direction == "reverse" and not reverse_safe:
+                    active_throttle = 0.0
+                    active_brake = 1.0
+                control = carla.VehicleControl(
+                    throttle=float(active_throttle),
+                    steer=float(steer),
+                    brake=float(active_brake),
+                    reverse=direction == "reverse",
+                    manual_gear_shift=direction == "reverse",
+                    gear=-1 if direction == "reverse" else 0,
+                )
+
+            if args.control_mode == "autopilot":
+                display = cv2.resize(
+                    rgb, (960, 540), interpolation=cv2.INTER_LINEAR
+                )
+                info = (
+                    f"AUTOPILOT | {current_speed:.1f} km/h | "
+                    f"steer {steer:+.2f} throttle {throttle:.2f} brake {brake:.2f}"
+                )
+                cv2.putText(
+                    display, info, (16, 32), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.7, (0, 255, 0), 2, cv2.LINE_AA,
+                )
+                cv2.imshow("CARLA training collector", display)
+                if cv2.waitKeyEx(1) & 0xFF == ord("q"):
+                    break
+                if args.max_seconds and time.perf_counter() - started_at >= args.max_seconds:
+                    break
+
             if frames % args.sample_every == 0 and (
                 direction != "reverse" or reverse_safe
             ):
@@ -430,6 +545,7 @@ def main():
                 labels = {
                     **lane,
                     "behavior": direction,
+                    "control_mode": args.control_mode,
                     "map_name": active_town,
                     "spawn_index": args.spawn_index,
                     "route_id": episode_id,
@@ -454,7 +570,8 @@ def main():
                 )
                 completed_samples += 1
 
-            ego.apply_control(control)
+            if args.control_mode == "manual":
+                ego.apply_control(control)
             frame_number = world.tick()
             frames += 1
             rgb = read_rgb_frame(rgb_queue, frame_number)
@@ -462,7 +579,12 @@ def main():
 
     finally:
         if ego is not None and ego.is_alive:
+            if args.control_mode == "autopilot":
+                ego.set_autopilot(False, args.tm_port)
             ego.apply_control(carla.VehicleControl(throttle=0.0, brake=1.0))
+        if display_sensor is not None and display_sensor.is_alive:
+            display_sensor.stop()
+            display_sensor.destroy()
         if rgb_sensor is not None and rgb_sensor.is_alive:
             rgb_sensor.stop()
             rgb_sensor.destroy()
@@ -472,6 +594,8 @@ def main():
             fusion_rig.stop()
         if ego is not None and ego.is_alive:
             ego.destroy()
+        if traffic_manager is not None:
+            traffic_manager.set_synchronous_mode(False)
         if world is not None and original_settings is not None:
             world.apply_settings(original_settings)
         cv2.destroyAllWindows()
