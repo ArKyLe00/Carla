@@ -35,7 +35,9 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 To run EdgeNodeCar, install CARLA Simulator separately and install its matching
 PythonAPI wheel into the project environment. The script warns if `import
-carla` is unavailable; EdgeServerNavigation does not require CARLA.
+carla` is unavailable. EdgeServerNavigation itself does not require CARLA, but
+the `run.py` launcher connects to CARLA to load the selected map and prepare
+road-cache files for both applications.
 
 ## Start the applications
 
@@ -44,6 +46,12 @@ From the repository root, run:
 ```powershell
 .\.venv\Scripts\python.exe run.py
 ```
+
+Choose an application from the menu, then select one of **Town01**,
+**Town01_Opt**, **Town02**, or **Town02_Opt**. The launcher loads that map into
+CARLA and generates matching elevation-aware road caches for EdgeNodeCar and
+EdgeServerNavigation before starting the selected application(s). The dashboard
+opens with the same map selected.
 
 Choose an option from the menu:
 
@@ -59,6 +67,7 @@ port, excluding EdgeNodeCar's default CARLA RPC and Traffic Manager ports. For
 combined mode, the launcher passes the selected EdgeServerNavigation URL to
 EdgeNodeCar.
 The launcher suppresses routine Uvicorn HTTP access logs while leaving startup and error messages visible.
+Pass `--map Town02` (or any of the four listed choices) to skip the map prompt.
 
 ## Collect data and train a steering model
 
@@ -83,19 +92,18 @@ and evaluation cautions:
 
 ## Elevation-aware routing and obstacle safety
 
-Town04 road caches use format version 2 and store XYZ coordinates. The router only
+Road caches use format version 2 and store XYZ coordinates. `run.py` generates
+the selected Town01 or Town02 cache from the live CARLA map and copies it to
+both application config directories. The router only
 connects nearby road endpoints when their elevations match and their forward
 directions form a turn-compatible transition. Routes stay aligned with the
 vehicle's current heading and cannot traverse cached one-way segments backwards.
 The dashboard color-codes road heights and offers a level selector when a
 destination click overlaps multiple decks.
 
-Both `CARLA/EdgeNodeCar/CAR/config/town04_roads_cache.json` and
-`CARLA/EdgeServerNavigation/config/town04_roads_cache.json` must contain the same
-version-2 cache. Regenerate the driving client's cache from a running Town04
-CARLA server with `live_demo.py --refresh-map-cache`, then copy that cache to the
-Edge Server config directory. Old XY-only caches are rejected rather than used
-for potentially incorrect routing.
+Both application config directories receive the same version-2 cache before
+launch. Old XY-only caches are rejected rather than used for potentially
+incorrect routing.
 
 The driving client indexes CARLA's fixed environment obstacles and combines
 them with nearby vehicles, pedestrians, and props for a speed-dependent

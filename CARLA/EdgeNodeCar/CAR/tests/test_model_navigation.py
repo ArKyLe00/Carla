@@ -128,6 +128,29 @@ class TestModelNavigation(unittest.TestCase):
         self.assertIn((0.0, -15.0), rerouted.polyline_2d)
         self.assertEqual(rerouted.solver_diagnostics["active_obstacles"], 1)
 
+    def test_local_router_loads_generated_town01_cache(self):
+        cache = {
+            "map": "Town01",
+            "format_version": 2,
+            "roads_count": 2,
+            "bounds": {"min_x": -20, "max_x": 20, "min_y": -20, "max_y": 20},
+            "roads": [
+                [[-10, 0, 0], [0, 0, 0]],
+                [[0, 0, 0], [10, 0, 0]],
+            ],
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_path = Path(temp_dir) / "town01_roads_cache.json"
+            cache_path.write_text(json.dumps(cache), encoding="utf-8")
+            router = OfflineCacheRouter(config_dir=Path(temp_dir))
+
+            graph, bounds = router._load_map_graph("Carla/Maps/Town01")
+
+        self.assertGreater(graph.number_of_edges(), 0)
+        self.assertEqual(bounds["min_x"], -20.0)
+        with self.assertRaisesRegex(ValueError, "Supported maps"):
+            router._load_map_graph("Town10HD_Opt")
+
     def test_live_demo_accepts_edge_nav_options(self):
         with patch("sys.argv", ["live_demo.py", "--start-model"]):
             args = parse_args()

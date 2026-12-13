@@ -125,17 +125,40 @@ class OfflineCacheRouter:
     @staticmethod
     def normalize_map_key(map_name: str) -> str:
         clean = map_name.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-        key = clean.lower().replace("_opt", "")
-        if key != "town04":
-            raise ValueError(f"Only Town04 is supported (got '{map_name}')")
+        key = clean.lower()
+        if key == "town04_opt":
+            key = "town04"
+        if key not in {
+            "town01",
+            "town01_opt",
+            "town02",
+            "town02_opt",
+            "town04",
+        }:
+            raise ValueError(
+                "Supported maps are Town01, Town01_Opt, Town02, Town02_Opt, "
+                f"and Town04 (got '{map_name}')"
+            )
         return key
 
     def list_supported_maps(self) -> List[str]:
-        if (self.config_dir / "town04_roads_cache.json").is_file() or (
-            self.config_dir / "town04_opt_roads_cache.json"
-        ).is_file():
-            return ["Town04"]
-        return []
+        candidates = (
+            ("Town01", "town01"),
+            ("Town01_Opt", "town01_opt"),
+            ("Town02", "town02"),
+            ("Town02_Opt", "town02_opt"),
+            ("Town04", "town04"),
+        )
+        return [
+            name for name, key in candidates
+            if (
+                (self.config_dir / f"{key}_roads_cache.json").is_file()
+                or (
+                    key == "town04"
+                    and (self.config_dir / "town04_opt_roads_cache.json").is_file()
+                )
+            )
+        ]
 
     def _load_map_graph(self, map_name: str) -> Tuple[nx.DiGraph, Dict[str, float]]:
         key = self.normalize_map_key(map_name)

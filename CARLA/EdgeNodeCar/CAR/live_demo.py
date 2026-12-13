@@ -115,7 +115,14 @@ def parse_args():
     parser.add_argument("--host", default="localhost")
     parser.add_argument("--port", type=int, default=2000)
     parser.add_argument("--tm-port", type=int, default=8000)
-    parser.add_argument("--town", default="Town04", help="CARLA map to use (default and only supported: Town04)")
+    parser.add_argument(
+        "--town",
+        default="Town04",
+        help=(
+            "CARLA map to use: Town01, Town01_Opt, Town02, Town02_Opt, "
+            "Town04, or Town04_Opt"
+        ),
+    )
     parser.add_argument("--weights", default=r"steer_model.pth", help="Kritty steering state-dict path")
     parser.add_argument("--norm", default=r"steer_normalisation_params.csv", help="Kritty steering normalisation parameters")
     parser.add_argument("--fusion-weights", default=None,
@@ -633,11 +640,25 @@ def main():
         client = carla.Client(args.host, args.port)
         client.set_timeout(30.0)
         requested_town = (args.town or "Town04").strip()
-        if requested_town.replace("\\", "/").rstrip("/").split("/")[-1].lower() not in ("town04", "town04_opt"):
-            raise ValueError(f"Only Town04 is supported in this configuration (got {requested_town!r})")
+        requested_town_short = (
+            requested_town.replace("\\", "/").rstrip("/").split("/")[-1].lower()
+        )
+        supported_towns = {
+            "town01",
+            "town01_opt",
+            "town02",
+            "town02_opt",
+            "town04",
+            "town04_opt",
+        }
+        if requested_town_short not in supported_towns:
+            raise ValueError(
+                "Supported maps are Town01, Town01_Opt, Town02, Town02_Opt, "
+                f"Town04, and Town04_Opt (got {requested_town!r})"
+            )
         world = client.get_world()
         active_map_short = world.get_map().name.replace("\\", "/").rstrip("/").split("/")[-1].lower()
-        if active_map_short not in ("town04", "town04_opt"):
+        if active_map_short != requested_town_short:
             world = client.load_world(requested_town)
         static_obstacle_index = StaticObstacleIndex(world, carla)
         print(

@@ -9,7 +9,11 @@ This report distinguishes existing repository evidence from the controlled exper
 
 The repository contains 13 `live_runs.jsonl` entries. All have `destination: null` and `route_progress_m: 0`; 12 report `planned_route_m: 0`, and one planned 2017 m without making progress. They are not completed, repeatable fixed-route trials. Older CSVs lack edge latency/fallback and reverse-control diagnostics; the latest diagnostic CSV adds those fields but still lacks cross-track error, CPU usage, and steering jerk. These logs must not be used as Config A/B or ablation evidence.
 
-The checked-in Edge Server road caches cover Town04 and Town04_Opt (the latter resolves to Town04). There is no Town01 or Town10 cache. No labeled held-out steering test set is checked in.
+The checked-in Edge Server road caches cover Town04 and Town04_Opt (the latter
+resolves to Town04). The launcher now generates runtime caches for Town01,
+Town01_Opt, Town02, and Town02_Opt from CARLA's map topology; controlled route
+benchmarks on those maps are still pending. No Town10 cache or labeled
+held-out steering test set is checked in.
 
 ## Findings from available results
 
@@ -59,7 +63,7 @@ Define fallback rate as fallback navigation responses divided by navigation-step
 | Config A/B | At least five matched runs each, with and without `--edge-nav-url`; per-tick route latency, EdgeNodeCar CPU use, mean/max cross-track error, completion time, collisions | Not measured. There are no matched controls or completed fixed-route runs. New CSVs record edge latency/fallback, but not CPU or cross-track error. |
 | Steering ablation | At least five matched runs for `blend`, `nav_only`, and `model_only`; cross-track error, steering-command jerk, lane invasions, completion | Not measured. The three modes are available through `--edge-steer-mode`; the current CSV does not log the required cross-track or jerk series. |
 | Safety scenarios | Stopped lead car, crossing pedestrian, and red-light runner at 15, 25, and 40 km/h, with multiple declared seeds; minimum gap and collisions | Not measured. There is no checked-in repeatable scenario harness or scenario-seed record. Collision totals in historical logs alone do not measure minimum gap. |
-| Physarum benchmark | At least 30 declared route pairs, mean ± standard deviation, and a second map (Town01 or Town10) | Not measured. Current checked-in routing data supports Town04 only; Town04_Opt is not an independent map. |
+| Physarum benchmark | At least 30 declared route pairs, mean ± standard deviation, and a second map (Town01 or Town10) | Not measured. Runtime cache generation adds Town01/Town02 map support, but route quality and performance on those maps have not been evaluated. Town04_Opt is not an independent map. |
 | Steering test set | Held-out labels and degree-valued predictions; MAE and RMSE in degrees | Not measured. A labeled held-out set and its preprocessing/split metadata are not present in the repository. A single-frame steering error is not a test-set metric. |
 
 ## Reporting requirements for the next run

@@ -8,6 +8,7 @@ import time
 import webbrowser
 from pathlib import Path
 from urllib.error import URLError
+from urllib.parse import quote
 from urllib.request import urlopen
 
 
@@ -17,6 +18,45 @@ EDGE_SERVER_DIR = ROOT / "CARLA" / "EdgeServerNavigation"
 VENV_PYTHON = ROOT / ".venv" / (
     Path("Scripts") / "python.exe" if os.name == "nt" else Path("bin") / "python"
 )
+RUN_MAPS = ("Town01", "Town01_Opt", "Town02", "Town02_Opt")
+
+_MAP_PREPARATION_SCRIPT = """
+import shutil
+import sys
+from pathlib import Path
+
+import carla
+from CARLA.EdgeNodeCar.CAR.visualization.minimap import (
+    Minimap,
+    road_cache_path_for_map,
+)
+
+host, port, map_name, server_cache_dir = sys.argv[1:5]
+client = carla.Client(host, int(port))
+client.set_timeout(120.0)
+world = client.get_world()
+active_map = world.get_map().name.replace("\\\\", "/").rstrip("/").split("/")[-1]
+if active_map.casefold() != map_name.casefold():
+    world = client.load_world(map_name)
+
+loaded_map = world.get_map().name.replace("\\\\", "/").rstrip("/").split("/")[-1]
+if loaded_map.casefold() != map_name.casefold():
+    raise RuntimeError(
+        f"CARLA loaded {loaded_map!r}, not selected map {map_name!r}"
+    )
+
+cache_path = Path(road_cache_path_for_map(map_name))
+Minimap(
+    size=260,
+    carla_map=world.get_map(),
+    road_cache_path=str(cache_path),
+    map_name=map_name,
+)
+server_path = Path(server_cache_dir) / cache_path.name
+server_path.parent.mkdir(parents=True, exist_ok=True)
+shutil.copy2(cache_path, server_path)
+print(f"Loaded {loaded_map} and prepared road caches for both applications.")
+"""
 
 
 def _python_executable():
@@ -95,8 +135,58 @@ def _open_dashboard(url):
     print(f"Open the dashboard manually at {url}.", file=sys.stderr)
 
 
-def _run_driving(python, edge_nav_url=None):
-    command = [python, str(DRIVING_DIR / "live_demo.py")]
+def _choose_map(map_name=None):
+    if map_name is not None:
+        return map_name
+
+    print("Select a CARLA map for both applications:")
+    for index, name in enumerate(RUN_MAPS, start=1):
+        print(f"  {index}. {name}")
+    try:
+        response = input("Enter 1, 2, 3, or 4: ").strip()
+    except EOFError:
+        return None
+    try:
+        selected = int(response) - 1
+    except ValueError:
+        return None
+    return RUN_MAPS[selected] if 0 <= selected < len(RUN_MAPS) else None
+
+
+def _prepare_map(python, map_name, host, port):
+    command = [
+        python,
+        "-c",
+        _MAP_PREPARATION_SCRIPT,
+        host,
+        str(port),
+        map_name,
+        str(EDGE_SERVER_DIR / "config"),
+    ]
+    subprocess.run(command, cwd=ROOT, check=True)
+
+
+def _dashboard_url(base_url, map_name):
+    return f"{base_url}/dashboard?map={quote(map_name)}"
+
+
+def _run_driving(
+    python,
+    edge_nav_url=None,
+    map_name=None,
+    carla_host="127.0.0.1",
+    carla_port=2000,
+):
+    command = [
+        python,
+        str(DRIVING_DIR / "live_demo.py"),
+        "--host",
+        carla_host,
+        "--port",
+        str(carla_port),
+    ]
+    if map_name:
+        command.extend(["--town", map_name])
     if edge_nav_url:
         command.extend(["--edge-nav-url", edge_nav_url])
     environment = os.environ.copy()
@@ -107,12 +197,17 @@ def _run_driving(python, edge_nav_url=None):
     return subprocess.run(command, cwd=DRIVING_DIR, env=environment).returncode
 
 
-def _run_edge_server_navigation(python, sim_delay_ms=0.0, sim_drop=0.0):
+def _run_edge_server_navigation(
+    python,
+    map_name,
+    sim_delay_ms=0.0,
+    sim_drop=0.0,
+):
     port = _find_free_port()
     url = f"http://127.0.0.1:{port}"
     process = _start_edge_server_navigation(python, port, sim_delay_ms, sim_drop)
     print(f"EdgeServerNavigation dashboard: {url}/dashboard")
-    _open_dashboard(f"{url}/dashboard")
+    _open_dashboard(_dashboard_url(url, map_name))
     print("Press Ctrl+C to stop the server.")
     try:
         return process.wait()
@@ -122,17 +217,30 @@ def _run_edge_server_navigation(python, sim_delay_ms=0.0, sim_drop=0.0):
         _stop_process(process)
 
 
-def _run_both(python, sim_delay_ms=0.0, sim_drop=0.0):
+def _run_both(
+    python,
+    map_name,
+    carla_host,
+    carla_port,
+    sim_delay_ms=0.0,
+    sim_drop=0.0,
+):
     port = _find_free_port()
     edge_server_url = f"http://127.0.0.1:{port}"
     edge_server_process = _start_edge_server_navigation(
         python, port, sim_delay_ms, sim_drop
     )
     print(f"EdgeServerNavigation dashboard: {edge_server_url}/dashboard")
-    _open_dashboard(f"{edge_server_url}/dashboard")
+    _open_dashboard(_dashboard_url(edge_server_url, map_name))
     print("Starting EdgeNodeCar with EdgeServerNavigation enabled...")
     try:
-        return _run_driving(python, edge_server_url)
+        return _run_driving(
+            python,
+            edge_server_url,
+            map_name,
+            carla_host,
+            carla_port,
+        )
     except KeyboardInterrupt:
         return 0
     finally:
@@ -175,6 +283,13 @@ def main():
         default=0.0,
         help="probability from 0 to 1 that an EdgeServerNavigation step returns 503",
     )
+    parser.add_argument(
+        "--map",
+        choices=RUN_MAPS,
+        help="CARLA map to load (otherwise selected interactively)",
+    )
+    parser.add_argument("--carla-host", default="127.0.0.1")
+    parser.add_argument("--carla-port", type=int, default=2000)
     args = parser.parse_args()
     if not math.isfinite(args.sim_delay_ms) or args.sim_delay_ms < 0:
         parser.error("--sim-delay-ms must be a finite non-negative number")
@@ -197,13 +312,45 @@ def main():
 
     try:
         python = _python_executable()
+        map_name = _choose_map(args.map)
+        if map_name is None:
+            print("No valid map selection was made.")
+            return 2
+        _prepare_map(
+            python,
+            map_name,
+            args.carla_host,
+            args.carla_port,
+        )
         if command == "1":
-            return _run_driving(python)
+            return _run_driving(
+                python,
+                map_name=map_name,
+                carla_host=args.carla_host,
+                carla_port=args.carla_port,
+            )
         if command == "2":
             return _run_edge_server_navigation(
-                python, args.sim_delay_ms, args.sim_drop
+                python,
+                map_name,
+                args.sim_delay_ms,
+                args.sim_drop,
             )
-        return _run_both(python, args.sim_delay_ms, args.sim_drop)
+        return _run_both(
+            python,
+            map_name,
+            args.carla_host,
+            args.carla_port,
+            args.sim_delay_ms,
+            args.sim_drop,
+        )
+    except subprocess.CalledProcessError as error:
+        print(
+            f"Could not prepare or start the selected map "
+            f"(exit code {error.returncode}).",
+            file=sys.stderr,
+        )
+        return error.returncode or 1
     except (FileNotFoundError, OSError, RuntimeError, TimeoutError) as error:
         print(f"Could not start the requested project: {error}", file=sys.stderr)
         return 1

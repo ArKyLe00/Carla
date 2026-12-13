@@ -254,7 +254,7 @@
         Overlapping road level
         <select id="roadLevelSelect"></select>
       </label>
-      <div id="mapHint" class="hint">Loading Town04 road network...
+      <div id="mapHint" class="hint">Loading selected road network...
       </div>
     </div>
 
@@ -270,6 +270,7 @@
     const ctx = canvas.getContext("2d");
     const roadLevelControl = document.getElementById("roadLevelControl");
     const roadLevelSelect = document.getElementById("roadLevelSelect");
+    const selectedMap = new URLSearchParams(window.location.search).get("map") || "Town04";
 
     let loadedMap = null;
     let mapBounds = null;
@@ -279,6 +280,10 @@
     let latestState = null;
     let pendingDest = null;
     let pendingLevelChoices = [];
+    document.getElementById("mapLabel").textContent =
+      `${selectedMap} · waiting for EdgeNodeCar...`;
+    document.getElementById("mapHint").textContent =
+      `Loading ${selectedMap} road network...`;
 
     function getTransform() {
       if (!mapBounds) return null;
@@ -604,7 +609,8 @@
         if (!data.active) {
           badge.textContent = "WAITING";
           badge.className = "badge";
-          document.getElementById("mapLabel").textContent = "Waiting for EdgeNodeCar...";
+          document.getElementById("mapLabel").textContent =
+            `${selectedMap} · waiting for EdgeNodeCar...`;
         } else {
           if (data.map_name && data.map_name !== loadedMap && Date.now() >= mapLoadRetryAt) {
             await loadMapRoads(data.map_name);
@@ -638,7 +644,7 @@
       }
     }
 
-    loadMapRoads("Town04");
+    loadMapRoads(selectedMap);
     setInterval(poll, 200);
     poll();
   </script>
