@@ -902,6 +902,7 @@ def main():
                     ego_spawn.location.y,
                     ego_spawn.location.z,
                 ),
+                show_default_markers=not bool(args.edge_nav_url),
             )
             print(
                 f"[minimap] Enabled for {map_name} "

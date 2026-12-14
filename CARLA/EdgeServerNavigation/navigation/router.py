@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -20,6 +20,7 @@ class RoutePlan:
     destination_location: Tuple[float, ...]
     error_message: str = ""
     solver_diagnostics: Optional[Dict[str, Any]] = None
+    alternate_polylines: List[List[Tuple[float, float]]] = field(default_factory=list)
 
 
 def check_route_departure(

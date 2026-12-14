@@ -553,6 +553,9 @@ class OfflineCacheRouter:
             )
 
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        alternate_polylines = self._find_alternate_polylines(
+            graph, start_node, dest_node, path, route_cost
+        )
         diag_dict = {
             "algorithm": ROUTING_ALGORITHM,
             "solve_time_ms": elapsed_ms,
@@ -614,4 +617,60 @@ class OfflineCacheRouter:
             start_location=tuple(round(float(value), 2) for value in start_node),
             destination_location=tuple(round(float(value), 2) for value in dest_node),
             solver_diagnostics=diag_dict,
+            alternate_polylines=alternate_polylines,
         )
+
+    def _find_alternate_polylines(
+        self,
+        graph: nx.DiGraph,
+        start_node: Tuple[float, float, float],
+        dest_node: Tuple[float, float, float],
+        primary_path: List[Tuple[float, float, float]],
+        primary_cost: float,
+        max_alternates: int = 3,
+    ) -> List[List[Tuple[float, float]]]:
+        """Compute distinct alternate road corridors by penalizing used edges (SMA-style)."""
+        if len(primary_path) < 3 or primary_cost <= 0.0:
+            return []
+        penalized_edges: Dict[Tuple[Tuple[float, float, float], Tuple[float, float, float]], float] = {}
+        seen_paths = {tuple(primary_path)}
+        alternates: List[List[Tuple[float, float]]] = []
+
+        def add_penalties(p: List[Tuple[float, float, float]]) -> None:
+            for u, v in zip(p, p[1:]):
+                penalized_edges[(u, v)] = penalized_edges.get((u, v), 1.0) * 2.5
+
+        add_penalties(primary_path)
+
+        def alt_weight(u: Tuple[float, float, float], v: Tuple[float, float, float], data: Dict[str, Any]) -> float:
+            return self._edge_cost(u, v, data) * penalized_edges.get((u, v), 1.0)
+
+        for _ in range(max_alternates):
+            try:
+                _alt_cost, alt_path = nx.single_source_dijkstra(
+                    graph,
+                    source=start_node,
+                    target=dest_node,
+                    weight=alt_weight,
+                )
+            except nx.NetworkXNoPath:
+                break
+            key = tuple(alt_path)
+            if key in seen_paths:
+                add_penalties(alt_path)
+                continue
+            raw_cost = sum(self._edge_cost(u, v, graph[u][v]) for u, v in zip(alt_path, alt_path[1:]))
+            if raw_cost > primary_cost * 3.0:
+                break
+            seen_paths.add(key)
+            poly = [
+                (round(float(node[0]), 2), round(float(node[1]), 2))
+                for idx, node in enumerate(alt_path)
+                if idx == 0
+                or not graph[alt_path[idx - 1]][node].get("connector")
+                or node == dest_node
+            ]
+            if len(poly) >= 2:
+                alternates.append(poly)
+            add_penalties(alt_path)
+        return alternates
