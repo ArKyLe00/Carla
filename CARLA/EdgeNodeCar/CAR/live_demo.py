@@ -20,6 +20,7 @@ from CARLA.EdgeNodeCar.CAR.navigation.edge_client import blend_model_and_navigat
 
 
 CAMERA_WIDTH, CAMERA_HEIGHT = 640, 480
+DISPLAY_WIDTH, DISPLAY_HEIGHT = 1280, 720
 CAMERA_FOV = 90.0
 CAMERA_HEIGHT_M = 2.0
 CHASE_CAMERA_OFFSET_M = (-6.0, 0.0, 3.0)
@@ -802,8 +803,8 @@ def main():
         sensors.append(camera)
         camera.listen(camera_queue.put)
         chase_camera_bp = blueprints.find("sensor.camera.rgb")
-        chase_camera_bp.set_attribute("image_size_x", str(CAMERA_WIDTH))
-        chase_camera_bp.set_attribute("image_size_y", str(CAMERA_HEIGHT))
+        chase_camera_bp.set_attribute("image_size_x", str(DISPLAY_WIDTH))
+        chase_camera_bp.set_attribute("image_size_y", str(DISPLAY_HEIGHT))
         chase_camera_bp.set_attribute("fov", str(CAMERA_FOV))
         chase_camera = world.spawn_actor(
             chase_camera_bp,
@@ -913,6 +914,9 @@ def main():
                 f"cache={road_cache_path})"
             )
 
+        if not args.no_display:
+            cv2.namedWindow("CARLA live demo", cv2.WINDOW_NORMAL)
+            cv2.resizeWindow("CARLA live demo", DISPLAY_WIDTH, DISPLAY_HEIGHT)
         print("[ready] CARLA live demo")
         print("[keys] m: follow route / model control | a: CARLA autopilot | d: pick new destination | q / Esc: quit")
 
