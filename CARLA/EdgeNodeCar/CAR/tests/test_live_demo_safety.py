@@ -4,10 +4,13 @@ from types import SimpleNamespace
 from CARLA.EdgeNodeCar.CAR.fused_carla_sensors import lidar_rear_clearance
 from CARLA.EdgeNodeCar.CAR.live_demo import (
     StaticObstacleIndex,
+    apply_lane_departure_guard,
     chase_camera_transform,
     is_fixed_obstacle,
+    lane_state,
     nearest_obstacle,
     nearest_obstacle_distance,
+    record_breadcrumb,
     required_braking_distance,
     reverse_recovery_clearance_issue,
     reverse_recovery_has_stalled,
@@ -141,6 +144,24 @@ class TestLiveDemoSafety(unittest.TestCase):
         self.assertLessEqual(steer, 0.5)
         self.assertNotEqual(steer, 0.0)
 
+    def test_breadcrumb_history_caps_at_20m_and_steers_toward_target_side(self):
+        breadcrumbs = []
+        for x in range(0, 30):
+            record_breadcrumb(breadcrumbs, float(x), 0.0, max_history_m=20.0, min_spacing_m=0.5)
+        self.assertGreater(breadcrumbs[0][0], 5.0)
+        self.assertEqual(breadcrumbs[-1], (29.0, 0.0))
+
+        # Target behind and to the right (+Y in CARLA) -> positive steer
+        right_steer = reverse_recovery_steer(
+            10.0, 0.0, 0.0, [], breadcrumbs=[(7.0, 1.5), (10.0, 0.0)]
+        )
+        # Target behind and to the left (-Y in CARLA) -> negative steer
+        left_steer = reverse_recovery_steer(
+            10.0, 0.0, 0.0, [], breadcrumbs=[(7.0, -1.5), (10.0, 0.0)]
+        )
+        self.assertGreater(right_steer, 0.0)
+        self.assertLess(left_steer, 0.0)
+
     def test_reverse_recovery_reports_clearance_and_sensor_reasons(self):
         self.assertEqual(
             reverse_recovery_clearance_issue(None, None),
@@ -185,7 +206,7 @@ class TestLiveDemoSafety(unittest.TestCase):
         )
         self.assertFalse(is_fixed_obstacle(SimpleNamespace(type_id="vehicle.tesla")))
 
-    def test_safety_zone_ignores_rear_and_back_actors_but_protects_front_and_front_sides(self):
+    def test_safety_zone_ignores_rear_and_side_actors_and_protects_front_only(self):
         ego = FakeActor(1, 0.0)  # extent = (2.0, 1.0, 1.0)
         
         # 1. Back/rear actor directly behind vehicle (x = -6.0)
@@ -196,16 +217,16 @@ class TestLiveDemoSafety(unittest.TestCase):
         rear_side_actor = FakeActor(3, -1.5, y=2.0)
         self.assertIsNone(nearest_obstacle_distance(ego, [ego, rear_side_actor]))
         
-        # 3. Front-side actor beside front fender (x = 1.0, y = 2.5, extent = (1.0, 1.0, 1.0))
-        # lateral_gap = 2.5 - 1.0 (ego) - 1.0 (actor) = 0.5m
-        front_side_actor = FakeActor(4, 1.0, y=2.5, extent=(1.0, 1.0, 1.0))
-        d_front_side = nearest_obstacle_distance(ego, [ego, front_side_actor])
-        self.assertIsNotNone(d_front_side)
-        self.assertAlmostEqual(d_front_side, 0.5)
+        # 3. Front-side actors (front-right / front-left) outside vehicle width -> ignored
+        front_right_actor = FakeActor(4, 1.0, y=2.5, extent=(1.0, 1.0, 1.0))
+        front_left_actor = FakeActor(5, 6.0, y=-2.5, extent=(1.0, 1.0, 1.0))
+        self.assertIsNone(
+            nearest_obstacle_distance(ego, [ego, front_right_actor, front_left_actor])
+        )
 
         # 4. Front actor ahead of front bumper (x = 7.0, extent = (2.0, 1.0, 1.0))
         # forward_gap = 7.0 - 2.0 (ego) - 2.0 (actor) = 3.0m
-        front_actor = FakeActor(5, 7.0)
+        front_actor = FakeActor(6, 7.0)
         d_front = nearest_obstacle_distance(ego, [ego, front_actor])
         self.assertIsNotNone(d_front)
         self.assertAlmostEqual(d_front, 3.0)
@@ -272,6 +293,29 @@ class TestLiveDemoSafety(unittest.TestCase):
 
         self.assertAlmostEqual(nearest_obstacle_distance(ego, [ego, obstacle]), 4.0)
 
+    def test_static_obstacle_braking_ignores_roadside_and_ground_level_meshes(self):
+        ego = FakeActor(1, 0.0)
+        roadside = FakeActor(2, 6.0, y=1.45, extent=(0.5, 0.2, 1.0))
+        roadside.is_static_environment = True
+        ground_curb = FakeActor(3, 6.0, y=0.0, z=0.05, extent=(0.5, 0.5, 0.1))
+        ground_curb.is_static_environment = True
+        off_center_building = FakeActor(4, 6.0, y=6.0, extent=(4.0, 5.5, 3.0))
+        off_center_building.is_static_environment = True
+        frontal = FakeActor(5, 10.0, extent=(0.5, 0.5, 1.0))
+        frontal.is_static_environment = True
+
+        self.assertAlmostEqual(
+            nearest_obstacle_distance(
+                ego, [ego, roadside, ground_curb, off_center_building, frontal]
+            ),
+            7.5,
+        )
+
+    def test_safety_zone_ignores_adjacent_lane_vehicles(self):
+        ego = FakeActor(1, 0.0)  # extent = (2.0, 1.0, 1.0)
+        adjacent_lane_car = FakeActor(2, 6.0, y=3.5, extent=(2.0, 1.0, 1.0))
+        self.assertIsNone(nearest_obstacle_distance(ego, [ego, adjacent_lane_car]))
+
     def test_traffic_light_status_is_normalized_for_hud(self):
         vehicle = FakeActor(1, 0.0)
         vehicle.traffic_light = SimpleNamespace(
@@ -281,6 +325,22 @@ class TestLiveDemoSafety(unittest.TestCase):
         self.assertEqual(traffic_light_status(vehicle), "RED")
         vehicle.traffic_light = None
         self.assertEqual(traffic_light_status(vehicle), "NONE")
+
+    def test_lane_departure_guard_corrects_right_and_left_drift(self):
+        # Within lane -> unchanged
+        s_ok, t_ok = apply_lane_departure_guard(0.1, 0.5, 0.4, 2.0, True)
+        self.assertAlmostEqual(s_ok, 0.1)
+        self.assertAlmostEqual(t_ok, 0.5)
+
+        # Drifted right (+1.6m) -> steers left (< 0) and caps throttle
+        s_right, t_right = apply_lane_departure_guard(0.2, 0.5, 1.6, 5.0, True)
+        self.assertLess(s_right, 0.0)
+        self.assertAlmostEqual(t_right, 0.15)
+
+        # Off driving lane -> steers back toward center and caps throttle
+        s_off, t_off = apply_lane_departure_guard(0.0, 0.4, -1.0, -5.0, False)
+        self.assertGreater(s_off, 0.0)
+        self.assertAlmostEqual(t_off, 0.15)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -13,8 +14,11 @@ from CARLA.EdgeNodeCar.CAR.fused_control_model import (
     STATE_FEATURES,
 )
 from CARLA.EdgeNodeCar.training.collect_data import (
+    collector_chase_camera_transform,
     confirm_manual_controls,
     parse_args as parse_collection_args,
+    resolve_manual_gear,
+    update_manual_controls,
     write_sample,
 )
 from CARLA.EdgeNodeCar.training.train_model import (
@@ -29,6 +33,65 @@ from train_and_collect import (
 
 
 class TestTrainingPipeline(unittest.TestCase):
+    def test_reverse_collector_camera_is_in_front_and_looks_back(self):
+        carla = SimpleNamespace(
+            Transform=lambda location, rotation: SimpleNamespace(
+                location=location,
+                rotation=rotation,
+            ),
+            Location=lambda **values: SimpleNamespace(**values),
+            Rotation=lambda **values: SimpleNamespace(**values),
+        )
+
+        transform = collector_chase_camera_transform(carla, "reverse")
+
+        self.assertGreater(transform.location.x, 0.0)
+        self.assertEqual(transform.rotation.yaw, 180.0)
+        self.assertGreater(transform.location.z, 0.0)
+
+    def test_reverse_manual_keys_select_forward_and_reverse_throttle(self):
+        steer, throttle, brake, reverse = update_manual_controls(
+            "reverse", ord("w"), 0.0, 0.0, 1.0, True
+        )
+        self.assertFalse(reverse)
+        self.assertEqual(throttle, 0.05)
+        self.assertEqual(brake, 0.0)
+
+        steer, throttle, brake, reverse = update_manual_controls(
+            "reverse", ord("s"), steer, throttle, brake, reverse
+        )
+        self.assertTrue(reverse)
+        self.assertEqual(throttle, 0.1)
+        self.assertEqual(brake, 0.0)
+
+        steer, _, _, _ = update_manual_controls(
+            "reverse", ord("a"), steer, throttle, brake, reverse
+        )
+        self.assertEqual(steer, -0.05)
+        steer, _, _, _ = update_manual_controls(
+            "reverse", ord("d"), steer, throttle, brake, reverse
+        )
+        self.assertEqual(steer, 0.0)
+
+    def test_reverse_gear_changes_wait_for_stop_and_clearance(self):
+        gear, pending = resolve_manual_gear(
+            "reverse", True, False, 2.0, True
+        )
+        self.assertFalse(gear)
+        self.assertTrue(pending)
+
+        gear, pending = resolve_manual_gear(
+            "reverse", True, False, 0.0, False
+        )
+        self.assertFalse(gear)
+        self.assertTrue(pending)
+
+        gear, pending = resolve_manual_gear(
+            "reverse", True, False, 0.0, True
+        )
+        self.assertTrue(gear)
+        self.assertFalse(pending)
+
     def test_map_selector_lists_unique_towns_without_annotation_map(self):
         class FakeClient:
             def get_available_maps(self):

@@ -1,11 +1,14 @@
 """Tests for EdgeServerNavigation and its offline cache router."""
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from edge_server import app, router
+from navigation.offline_router import OfflineCacheRouter
 
 
 class TestEdgeNavigationServer(unittest.TestCase):
@@ -23,7 +26,32 @@ class TestEdgeNavigationServer(unittest.TestCase):
         maps_res = self.client.get("/maps")
         self.assertEqual(maps_res.status_code, 200)
         maps = maps_res.json()["supported_maps"]
-        self.assertEqual(maps, ["Town04"])
+        self.assertIn("Town04", maps)
+        self.assertEqual(len(maps), len(set(maps)))
+
+    def test_generated_optimized_map_cache_is_available_to_routes_and_dashboard(self):
+        cache = {
+            "map": "Town02_Opt",
+            "format_version": 2,
+            "roads_count": 2,
+            "bounds": {"min_x": -20, "max_x": 20, "min_y": -20, "max_y": 20},
+            "roads": [
+                [[-10, 0, 0], [0, 0, 0]],
+                [[0, 0, 0], [10, 0, 0]],
+            ],
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_path = Path(temp_dir) / "town02_opt_roads_cache.json"
+            cache_path.write_text(json.dumps(cache), encoding="utf-8")
+            map_router = OfflineCacheRouter(config_dir=Path(temp_dir))
+
+            self.assertEqual(map_router.list_supported_maps(), ["Town02_Opt"])
+            graph, _ = map_router._load_map_graph("Carla/Maps/Town02_Opt")
+            roads = map_router.get_map_roads_payload("Town02_Opt")
+
+        self.assertGreater(graph.number_of_edges(), 0)
+        self.assertEqual(roads["map_name"], "Town02_Opt")
+        self.assertEqual(roads["roads_count"], 2)
 
     def test_navigation_link_impairment_delays_and_drops_step_requests_only(self):
         previous_delay = app.state.sim_delay_ms
@@ -147,8 +175,9 @@ class TestEdgeNavigationServer(unittest.TestCase):
     def test_dashboard_and_dynamic_tap_destination(self):
         dash = self.client.get("/dashboard")
         self.assertEqual(dash.status_code, 200)
-        self.assertIn("Loading Town04 road network", dash.text)
-        self.assertIn('loadMapRoads("Town04")', dash.text)
+        self.assertIn("Loading selected road network", dash.text)
+        self.assertIn('get("map") || "Town04"', dash.text)
+        self.assertIn("loadMapRoads(selectedMap)", dash.text)
 
         roads_res = self.client.get("/map_roads/Town04")
         self.assertEqual(roads_res.status_code, 200)

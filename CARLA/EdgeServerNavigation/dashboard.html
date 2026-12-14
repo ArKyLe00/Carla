@@ -254,7 +254,7 @@
         Overlapping road level
         <select id="roadLevelSelect"></select>
       </label>
-      <div id="mapHint" class="hint">Loading Town04 road network...
+      <div id="mapHint" class="hint">Loading selected road network...
       </div>
     </div>
 
@@ -270,6 +270,7 @@
     const ctx = canvas.getContext("2d");
     const roadLevelControl = document.getElementById("roadLevelControl");
     const roadLevelSelect = document.getElementById("roadLevelSelect");
+    const selectedMap = new URLSearchParams(window.location.search).get("map") || "Town04";
 
     let loadedMap = null;
     let mapBounds = null;
@@ -279,6 +280,10 @@
     let latestState = null;
     let pendingDest = null;
     let pendingLevelChoices = [];
+    document.getElementById("mapLabel").textContent =
+      `${selectedMap} · waiting for EdgeNodeCar...`;
+    document.getElementById("mapHint").textContent =
+      `Loading ${selectedMap} road network...`;
 
     function getTransform() {
       if (!mapBounds) return null;
@@ -421,10 +426,44 @@
 
       if (!latestState || !latestState.active) return;
 
-      // Active route polyline (classic navigation blue)
+      // Alternate paths found by SMA (darker shades of grey)
+      const altPaths = latestState.alternate_paths || [];
+      const altShades = ["#374151", "#4b5563", "#6b7280"];
+      altPaths.forEach((altPoly, altIdx) => {
+        if (!altPoly || altPoly.length < 2) return;
+        ctx.strokeStyle = altShades[altIdx % altShades.length];
+        ctx.lineWidth = 3;
+        ctx.lineJoin = "round";
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        altPoly.forEach((pt, idx) => {
+          const [px, py] = worldToPx(pt[0], pt[1], t);
+          if (idx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+      });
+      ctx.setLineDash([]);
+
+      // Traveled path from starting point (faint green)
+      const traveled = latestState.traveled_path || [];
+      if (traveled.length >= 2) {
+        ctx.strokeStyle = "rgba(22, 163, 74, 0.35)";
+        ctx.lineWidth = 4;
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        traveled.forEach((pt, idx) => {
+          const [px, py] = worldToPx(pt[0], pt[1], t);
+          if (idx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+      }
+
+      // Active route polyline (green)
       const poly = latestState.polyline_2d || [];
       if (poly.length >= 2) {
-        ctx.strokeStyle = "#2563eb";
+        ctx.strokeStyle = "#16a34a";
         ctx.lineWidth = 4;
         ctx.lineJoin = "round";
         ctx.beginPath();
@@ -604,7 +643,8 @@
         if (!data.active) {
           badge.textContent = "WAITING";
           badge.className = "badge";
-          document.getElementById("mapLabel").textContent = "Waiting for EdgeNodeCar...";
+          document.getElementById("mapLabel").textContent =
+            `${selectedMap} · waiting for EdgeNodeCar...`;
         } else {
           if (data.map_name && data.map_name !== loadedMap && Date.now() >= mapLoadRetryAt) {
             await loadMapRoads(data.map_name);
@@ -638,7 +678,7 @@
       }
     }
 
-    loadMapRoads("Town04");
+    loadMapRoads(selectedMap);
     setInterval(poll, 200);
     poll();
   </script>

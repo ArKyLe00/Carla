@@ -49,6 +49,8 @@ class NavigationSession:
     pending_replan_waypoints: Optional[List[List[float]]] = field(default=None)
     pending_new_destination: Optional[List[float]] = field(default=None)
     latest_solver_stats: Optional[Dict[str, Any]] = field(default=None)
+    traveled_path: List[List[float]] = field(default_factory=list)
+    alternate_paths: List[List[List[float]]] = field(default_factory=list)
 
 
 app = FastAPI(
@@ -246,6 +248,10 @@ def plan_route(req: PlanRouteRequest):
         follower=follower,
         tracker=tracker,
         latest_solver_stats=plan.solver_diagnostics,
+        traveled_path=[[round(float(req.origin[0]), 2), round(float(req.origin[1]), 2)]],
+        alternate_paths=[
+            [[pt[0], pt[1]] for pt in alt] for alt in plan.alternate_polylines
+        ],
     )
 
     return PlanRouteResponse(
@@ -293,6 +299,10 @@ def set_destination(req: SetDestinationRequest):
     session.pending_new_destination = list(plan.destination_location[:3])
     session.latest_maneuver = str(plan.road_options[0]) if plan.road_options else "LANEFOLLOW"
     session.latest_solver_stats = plan.solver_diagnostics
+    session.traveled_path = [[round(float(cur_x), 2), round(float(cur_y), 2)]]
+    session.alternate_paths = [
+        [[pt[0], pt[1]] for pt in alt] for alt in plan.alternate_polylines
+    ]
 
     return PlanRouteResponse(
         status="SUCCESS",
@@ -328,6 +338,9 @@ def _replan_active_sessions_for_obstacles() -> int:
             session.pending_replan_waypoints = _serialize_waypoints(plan.waypoints)
             session.pending_new_destination = list(plan.destination_location[:3])
             session.latest_solver_stats = plan.solver_diagnostics
+            session.alternate_paths = [
+                [[pt[0], pt[1]] for pt in alt] for alt in plan.alternate_polylines
+            ]
             replanned += 1
     return replanned
 
@@ -432,6 +445,9 @@ def step_navigation(req: StepNavigationRequest):
             session.follower.set_route(replan)
             session.tracker.set_planned_distance(replan.total_distance_m)
             session.latest_solver_stats = replan.solver_diagnostics
+            session.alternate_paths = [
+                [[pt[0], pt[1]] for pt in alt] for alt in replan.alternate_polylines
+            ]
             new_waypoints = _serialize_waypoints(replan.waypoints)
 
     session.tracker.update(
@@ -443,6 +459,13 @@ def step_navigation(req: StepNavigationRequest):
         current_speed_kmh=req.speed_kmh,
         heading_yaw_deg=req.yaw_deg,
     )
+    if not session.traveled_path or math.hypot(
+        req.x - session.traveled_path[-1][0],
+        req.y - session.traveled_path[-1][1],
+    ) >= 0.5:
+        session.traveled_path.append([round(float(req.x), 2), round(float(req.y), 2)])
+        if len(session.traveled_path) > 2000:
+            session.traveled_path.pop(0)
 
     maneuver = (
         "ARRIVED"
@@ -482,6 +505,8 @@ def get_latest_telemetry() -> Dict:
     data["remaining_distance_m"] = round(session.follower.remaining_distance_m, 2)
     data["destination"] = list(session.follower.destination) if session.follower.destination else None
     data["polyline_2d"] = session.follower.polyline_2d
+    data["traveled_path"] = session.traveled_path
+    data["alternate_paths"] = session.alternate_paths
     data["algorithm"] = ROUTING_ALGORITHM
     data["solver_stats"] = session.latest_solver_stats
     data["obstacles"] = [asdict(o) for o in router.list_obstacles()]

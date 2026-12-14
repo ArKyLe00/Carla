@@ -15,6 +15,8 @@ installed separately.
 
 For Python setup, launching the applications, and running tests, see the
 [project setup and usage guide](docs/README.md).
+The `run.py` launcher prompts for Town01, Town01_Opt, Town02, or Town02_Opt and
+loads the selected map for CARLA and the dashboard.
 
 ## Documentation
 

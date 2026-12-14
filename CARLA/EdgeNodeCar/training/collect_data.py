@@ -79,6 +79,73 @@ def confirm_manual_controls():
         raise RuntimeError("Manual collection cancelled; no vehicle was spawned.")
 
 
+def collector_chase_camera_transform(carla, direction):
+    if direction not in ("forward", "reverse"):
+        raise ValueError(f"Unsupported collector direction: {direction!r}")
+    reverse_view = direction == "reverse"
+    return carla.Transform(
+        carla.Location(x=6.0 if reverse_view else -6.0, z=3.0),
+        carla.Rotation(
+            pitch=-12.0,
+            yaw=180.0 if reverse_view else 0.0,
+        ),
+    )
+
+
+def update_manual_controls(
+    direction,
+    key_char,
+    steer,
+    throttle,
+    brake,
+    requested_reverse,
+):
+    key = chr(key_char).lower() if 0 <= key_char < 256 else ""
+    if key == "a":
+        steer = max(-1.0, steer - 0.05)
+    elif key == "d":
+        steer = min(1.0, steer + 0.05)
+    elif key == "x":
+        steer = 0.0
+    elif key == "w":
+        if direction == "reverse":
+            requested_reverse = False
+        throttle = min(0.35, throttle + 0.05)
+        brake = 0.0
+    elif key == "s":
+        if direction == "reverse":
+            requested_reverse = True
+            throttle = min(0.35, throttle + 0.05)
+            brake = 0.0
+        else:
+            throttle = 0.0
+            brake = min(0.75, brake + 0.1)
+    elif key == "e":
+        throttle = 0.0
+        brake = 0.0
+    elif key_char == 32:
+        throttle = 0.0
+        brake = 1.0
+    return steer, throttle, brake, requested_reverse
+
+
+def resolve_manual_gear(
+    direction,
+    requested_reverse,
+    current_reverse,
+    speed_kmh,
+    reverse_safe,
+):
+    shift_pending = requested_reverse != current_reverse
+    if not shift_pending:
+        return current_reverse, False
+    if speed_kmh > 0.5:
+        return current_reverse, True
+    if direction == "reverse" and requested_reverse and not reverse_safe:
+        return current_reverse, True
+    return requested_reverse, False
+
+
 def push_latest(sensor_queue, measurement):
     try:
         sensor_queue.put_nowait(measurement)
@@ -365,10 +432,7 @@ def main():
                 display_blueprint.set_attribute(key, str(value))
             display_actor = world.spawn_actor(
                 display_blueprint,
-                carla.Transform(
-                    carla.Location(x=-6.0, z=3.0),
-                    carla.Rotation(pitch=-12.0),
-                ),
+                collector_chase_camera_transform(carla, direction),
                 attach_to=ego,
             )
             if not isinstance(display_actor, carla.Sensor):
@@ -384,10 +448,18 @@ def main():
             f"on {active_town}. Press Q to finish."
         )
         if args.control_mode == "manual":
-            print(
-                "Manual controls: W throttle +, S brake, A/D steer, X center, "
-                "E release, SPACE full brake."
-            )
+            if direction == "reverse":
+                print(
+                    "Reverse controls: W forward, S reverse throttle, A/D steer, "
+                    "X center, E release pedals, SPACE full brake. "
+                    "Direction changes stop before shifting; forward "
+                    "repositioning is not recorded."
+                )
+            else:
+                print(
+                    "Manual controls: W throttle, S brake, A/D steer, X center, "
+                    "E release pedals, SPACE full brake."
+                )
         print(
             "Reverse sessions are limited to 4 km/h and stop if rear clearance "
             "is unavailable or below the configured threshold."
@@ -400,6 +472,8 @@ def main():
 
         steer = throttle = 0.0
         brake = 1.0 if direction == "reverse" else 0.0
+        requested_reverse = direction == "reverse"
+        gear_reverse = requested_reverse
         frames = 0
         for _ in range(3):
             world.tick()
@@ -458,8 +532,9 @@ def main():
                 display = cv2.resize(
                     display_rgb, (960, 540), interpolation=cv2.INTER_LINEAR
                 )
+                gear_label = "REVERSE" if gear_reverse else "FORWARD"
                 info = (
-                    f"MANUAL | {current_speed:.1f} km/h | "
+                    f"MANUAL {gear_label} | {current_speed:.1f} km/h | "
                     f"steer {steer:+.2f} throttle {throttle:.2f} brake {brake:.2f}"
                 )
                 cv2.putText(
@@ -471,24 +546,19 @@ def main():
                 key_char = key & 0xFF
                 if key_char == ord("q"):
                     break
-                if key_char in (ord("a"), ord("A")):
-                    steer = max(-1.0, steer - 0.05)
-                elif key_char in (ord("d"), ord("D")):
-                    steer = min(1.0, steer + 0.05)
-                elif key_char in (ord("x"), ord("X")):
-                    steer = 0.0
-                elif key_char in (ord("w"), ord("W")):
-                    throttle = min(0.35, throttle + 0.05)
-                    brake = 0.0
-                elif key_char in (ord("s"), ord("S")):
-                    throttle = 0.0
-                    brake = min(0.75, brake + 0.1)
-                elif key_char in (ord("e"), ord("E")):
-                    throttle = 0.0
-                    brake = 0.0
-                elif key_char == 32:
-                    throttle = 0.0
-                    brake = 1.0
+                (
+                    steer,
+                    throttle,
+                    brake,
+                    requested_reverse,
+                ) = update_manual_controls(
+                    direction,
+                    key_char,
+                    steer,
+                    throttle,
+                    brake,
+                    requested_reverse,
+                )
 
                 if args.max_seconds and time.perf_counter() - started_at >= args.max_seconds:
                     break
@@ -497,24 +567,34 @@ def main():
                 active_throttle = throttle
                 max_speed = (
                     min(args.max_speed_kmh, 4.0)
-                    if direction == "reverse"
+                    if gear_reverse
                     else args.max_speed_kmh
                 )
                 if current_speed > max_speed:
                     active_throttle = 0.0
                     active_brake = max(
-                        active_brake, 0.5 if direction == "reverse" else 0.25
+                        active_brake, 0.5 if gear_reverse else 0.25
                     )
-                if direction == "reverse" and not reverse_safe:
+                gear_reverse, shift_pending = resolve_manual_gear(
+                    direction,
+                    requested_reverse,
+                    gear_reverse,
+                    current_speed,
+                    reverse_safe,
+                )
+                if shift_pending:
+                    active_throttle = 0.0
+                    active_brake = 1.0
+                if direction == "reverse" and requested_reverse and not reverse_safe:
                     active_throttle = 0.0
                     active_brake = 1.0
                 control = carla.VehicleControl(
                     throttle=float(active_throttle),
                     steer=float(steer),
                     brake=float(active_brake),
-                    reverse=direction == "reverse",
-                    manual_gear_shift=direction == "reverse",
-                    gear=-1 if direction == "reverse" else 0,
+                    reverse=gear_reverse,
+                    manual_gear_shift=gear_reverse,
+                    gear=-1 if gear_reverse else 0,
                 )
 
             if args.control_mode == "autopilot":
@@ -536,7 +616,8 @@ def main():
                     break
 
             if frames % args.sample_every == 0 and (
-                direction != "reverse" or reverse_safe
+                direction != "reverse"
+                or (reverse_safe and bool(control.reverse))
             ):
                 state = build_runtime_state(ego)
                 location = ego.get_location()

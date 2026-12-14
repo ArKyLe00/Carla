@@ -32,11 +32,14 @@ BRAKING_DECELERATION_MPS2 = 5.0
 REACTION_TIME_S = 1.0
 BLOCKED_RECOVERY_DELAY_S = 1.5
 MAX_REVERSE_RECOVERY_M = 3.0
+MAX_BREADCRUMB_DISTANCE_M = 20.0
+BREADCRUMB_SPACING_M = 0.4
+VEHICLE_WHEELBASE_M = 2.7
 MAX_REVERSE_RECOVERY_S = 4.0
 MAX_REVERSE_SPEED_KMH = 4.0
 MIN_REVERSE_CLEARANCE_M = 4.0
 REVERSE_STOP_CLEARANCE_M = 1.5
-REVERSE_RECOVERY_THROTTLE = 0.35
+REVERSE_RECOVERY_THROTTLE = 0.65
 REVERSE_NO_MOTION_TIMEOUT_S = 1.0
 MIN_REVERSE_PROGRESS_M = 0.15
 
@@ -115,7 +118,14 @@ def parse_args():
     parser.add_argument("--host", default="localhost")
     parser.add_argument("--port", type=int, default=2000)
     parser.add_argument("--tm-port", type=int, default=8000)
-    parser.add_argument("--town", default="Town04", help="CARLA map to use (default and only supported: Town04)")
+    parser.add_argument(
+        "--town",
+        default="Town04",
+        help=(
+            "CARLA map to use: Town01, Town01_Opt, Town02, Town02_Opt, "
+            "Town04, or Town04_Opt"
+        ),
+    )
     parser.add_argument("--weights", default=r"steer_model.pth", help="Kritty steering state-dict path")
     parser.add_argument("--norm", default=r"steer_normalisation_params.csv", help="Kritty steering normalisation parameters")
     parser.add_argument("--fusion-weights", default=None,
@@ -297,7 +307,8 @@ def nearest_obstacle(ego, actors, reverse=False):
         actor_box = actor.bounding_box
         dx = actor_transform.location.x - ego_transform.location.x
         dy = actor_transform.location.y - ego_transform.location.y
-        dz = actor_transform.location.z - ego_transform.location.z
+        ego_box_loc_z = float(getattr(getattr(ego_box, "location", None), "z", 0.0))
+        dz = actor_transform.location.z - (ego_transform.location.z + ego_box_loc_z)
         forward = (dx * cos_yaw + dy * sin_yaw) * (-1.0 if reverse else 1.0)
         lateral = -dx * sin_yaw + dy * cos_yaw
 
@@ -336,7 +347,20 @@ def nearest_obstacle(ego, actors, reverse=False):
             0.0, abs(dz) - abs(ego_box.extent.z) - abs(actor_box.extent.z)
         )
         if getattr(actor, "is_static_environment", False):
-            if lateral_gap > 0.35 or vertical_gap > 0.25:
+            actor_top_z = actor_transform.location.z + abs(actor_box.extent.z)
+            oversized_off_center = (
+                actor_lateral_extent > 2.0
+                and abs(lateral) > ego_box.extent.y + 1.5
+            )
+            if (
+                lateral_gap > 0.0
+                or vertical_gap > 0.25
+                or actor_top_z <= ego_transform.location.z + 0.20
+                or oversized_off_center
+            ):
+                continue
+        else:
+            if lateral_gap > 0.0 or vertical_gap > 0.5:
                 continue
         distance = math.sqrt(
             forward_gap**2 + lateral_gap**2 + vertical_gap**2
@@ -419,6 +443,33 @@ def is_fixed_obstacle(actor):
     ).startswith("static.prop.")
 
 
+def record_breadcrumb(
+    breadcrumbs,
+    x,
+    y,
+    max_history_m=MAX_BREADCRUMB_DISTANCE_M,
+    min_spacing_m=BREADCRUMB_SPACING_M,
+):
+    point = (float(x), float(y))
+    if not breadcrumbs:
+        breadcrumbs.append(point)
+        return
+    if math.hypot(point[0] - breadcrumbs[-1][0], point[1] - breadcrumbs[-1][1]) < min_spacing_m:
+        return
+    breadcrumbs.append(point)
+    total = 0.0
+    keep_from = len(breadcrumbs) - 1
+    while keep_from > 0:
+        p1 = breadcrumbs[keep_from]
+        p0 = breadcrumbs[keep_from - 1]
+        total += math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+        if total >= max_history_m:
+            break
+        keep_from -= 1
+    if keep_from > 0:
+        del breadcrumbs[:keep_from]
+
+
 def reverse_recovery_steer(
     current_x,
     current_y,
@@ -426,9 +477,20 @@ def reverse_recovery_steer(
     route_polyline,
     route_index=0,
     reverse_lookback_m=3.0,
+    breadcrumbs=None,
 ):
     target = None
-    if route_polyline:
+    if breadcrumbs and len(breadcrumbs) >= 2:
+        index = len(breadcrumbs) - 1
+        lookback = 0.0
+        target = breadcrumbs[-1]
+        while index > 0 and lookback < reverse_lookback_m:
+            previous = breadcrumbs[index - 1]
+            point = breadcrumbs[index]
+            lookback += math.hypot(point[0] - previous[0], point[1] - previous[1])
+            index -= 1
+            target = previous
+    elif route_polyline:
         index = max(0, min(int(route_index), len(route_polyline) - 1))
         target = route_polyline[index]
         lookback = 0.0
@@ -446,14 +508,15 @@ def reverse_recovery_steer(
             current_y - math.sin(yaw_rad) * reverse_lookback_m,
         )
 
-    target_heading = math.degrees(
-        math.atan2(target[1] - current_y, target[0] - current_x)
-    )
-    desired_vehicle_heading = (target_heading + 180.0 + 180.0) % 360.0 - 180.0
-    heading_error = (
-        desired_vehicle_heading - float(current_yaw_deg) + 180.0
-    ) % 360.0 - 180.0
-    return max(-0.5, min(0.5, -heading_error / 45.0))
+    dx = target[0] - current_x
+    dy = target[1] - current_y
+    # Transform target into vehicle's own frame (+X forward, +Y right in CARLA)
+    # and steer toward the side the target is on using Pure Pursuit.
+    dy_local = -dx * math.sin(yaw_rad) + dy * math.cos(yaw_rad)
+    lookahead_sq = max(dx * dx + dy * dy, 0.25)
+    curvature = (2.0 * dy_local) / lookahead_sq
+    steer_rad = math.atan(VEHICLE_WHEELBASE_M * curvature)
+    return max(-0.5, min(0.5, steer_rad / math.radians(35.0)))
 
 
 def required_braking_distance(speed_kmh):
@@ -500,6 +563,39 @@ def reverse_recovery_has_stalled(
     minimum_progress_m=MIN_REVERSE_PROGRESS_M,
 ):
     return elapsed_s >= timeout_s and distance_m < minimum_progress_m
+
+
+def lane_state(world_map, vehicle, carla):
+    """Return signed lateral offset (+ = right of lane centre), yaw error (deg), and on_driving flag."""
+    if world_map is None:
+        return 0.0, 0.0, True
+    loc = vehicle.get_location()
+    wp = world_map.get_waypoint(loc, project_to_road=True, lane_type=carla.LaneType.Driving)
+    if wp is None:
+        return 0.0, 0.0, False
+    under = world_map.get_waypoint(loc, project_to_road=False, lane_type=carla.LaneType.Any)
+    on_driving = under is not None and under.lane_type == carla.LaneType.Driving
+    t = wp.transform
+    r = t.get_right_vector()
+    lateral = (loc.x - t.location.x) * r.x + (loc.y - t.location.y) * r.y
+    yaw_err = (vehicle.get_transform().rotation.yaw - t.rotation.yaw + 180.0) % 360.0 - 180.0
+    return float(lateral), float(yaw_err), bool(on_driving)
+
+
+def apply_lane_departure_guard(
+    steer,
+    throttle,
+    lateral_offset_m,
+    yaw_err_deg,
+    on_driving,
+    max_lateral_m=1.2,
+):
+    """Steer back toward lane centre and cap throttle when drifting off the driving lane."""
+    if on_driving and abs(lateral_offset_m) <= max_lateral_m:
+        return float(steer), float(throttle)
+    guarded_throttle = min(float(throttle), 0.15)
+    guarded_steer = max(-1.0, min(1.0, -0.35 * float(lateral_offset_m) - 0.02 * float(yaw_err_deg)))
+    return guarded_steer, guarded_throttle
 
 
 def traffic_light_status(vehicle):
@@ -618,6 +714,7 @@ def main():
     reverse_actor_clearance_m = None
     reverse_recovery_blocked = False
     reverse_recovery_reason = ""
+    breadcrumbs = []
     chase_camera_queue = queue.Queue(maxsize=1)
     last_traffic_light_state = None
     safety_stop_frames = 0
@@ -633,11 +730,25 @@ def main():
         client = carla.Client(args.host, args.port)
         client.set_timeout(30.0)
         requested_town = (args.town or "Town04").strip()
-        if requested_town.replace("\\", "/").rstrip("/").split("/")[-1].lower() not in ("town04", "town04_opt"):
-            raise ValueError(f"Only Town04 is supported in this configuration (got {requested_town!r})")
+        requested_town_short = (
+            requested_town.replace("\\", "/").rstrip("/").split("/")[-1].lower()
+        )
+        supported_towns = {
+            "town01",
+            "town01_opt",
+            "town02",
+            "town02_opt",
+            "town04",
+            "town04_opt",
+        }
+        if requested_town_short not in supported_towns:
+            raise ValueError(
+                "Supported maps are Town01, Town01_Opt, Town02, Town02_Opt, "
+                f"Town04, and Town04_Opt (got {requested_town!r})"
+            )
         world = client.get_world()
         active_map_short = world.get_map().name.replace("\\", "/").rstrip("/").split("/")[-1].lower()
-        if active_map_short not in ("town04", "town04_opt"):
+        if active_map_short != requested_town_short:
             world = client.load_world(requested_town)
         static_obstacle_index = StaticObstacleIndex(world, carla)
         print(
@@ -760,7 +871,9 @@ def main():
             "reverse_gear", "manual_gear_shift", "hand_brake_applied",
             "rear_lidar_clearance_m", "rear_sonar_clearance_m",
             "rear_actor_clearance_m", "rear_clearance_min_m",
+            "lane_lateral_offset_m", "lane_yaw_err_deg", "on_driving_lane",
         ])
+        carla_map = world.get_map()
 
         minimap = None
         if args.minimap:
@@ -789,6 +902,7 @@ def main():
                     ego_spawn.location.y,
                     ego_spawn.location.z,
                 ),
+                show_default_markers=not bool(args.edge_nav_url),
             )
             print(
                 f"[minimap] Enabled for {map_name} "
@@ -930,19 +1044,26 @@ def main():
                 yolo_boxes = np.empty((0, 4), dtype=np.float32)
                 yolo_classes = np.empty((0,), dtype=int)
 
+            lane_lateral, lane_yaw_err, on_driving_lane = lane_state(carla_map, ego, carla)
             lead = find_lead(yolo_boxes, yolo_classes, frame.shape[1], frame.shape[0])
             speed = speed_kmh(ego)
             signed_speed = signed_speed_kmh(ego)
             location = ego.get_location()
+            if not reverse_recovery_active and signed_speed > 0.2:
+                record_breadcrumb(breadcrumbs, location.x, location.y)
             world_actors = world.get_actors()
             obstacle_actors = (
                 list(world_actors.filter("vehicle.*"))
                 + list(world_actors.filter("walker.pedestrian.*"))
                 + list(world_actors.filter("static.prop.*"))
-                + static_obstacle_index.nearby(
-                    location.x,
-                    location.y,
-                    required_braking_distance(speed) + 10.0,
+                + (
+                    []
+                    if route_active
+                    else static_obstacle_index.nearby(
+                        location.x,
+                        location.y,
+                        required_braking_distance(speed) + 10.0,
+                    )
                 )
             )
             with stats_lock:
@@ -1133,10 +1254,14 @@ def main():
                         if reverse_start_location is not None
                         else 0.0
                     )
+                    rear_aeb_threshold = max(
+                        REVERSE_STOP_CLEARANCE_M,
+                        required_braking_distance(abs(signed_speed)) + 0.5,
+                    )
                     sensor_blocked = (
                         reverse_lidar_clearance_m is None
                         or rear_clearance_m is None
-                        or rear_clearance_m < MIN_REVERSE_CLEARANCE_M
+                        or rear_clearance_m < rear_aeb_threshold
                     )
                     collision_during_reverse = (
                         collision_count > reverse_start_collision_count
@@ -1274,6 +1399,7 @@ def main():
                             ego.get_transform().rotation.yaw,
                             route_points,
                             route_index,
+                            breadcrumbs=breadcrumbs,
                         )
                 elif not reverse_recovery_attempted:
                     clearance_issue = reverse_recovery_clearance_issue(
@@ -1316,6 +1442,7 @@ def main():
                             ego.get_transform().rotation.yaw,
                             route_points,
                             route_index,
+                            breadcrumbs=breadcrumbs,
                         )
                         print("[safety] Starting low-speed reverse recovery")
 
@@ -1471,17 +1598,6 @@ def main():
                         speed_error = args.target_speed - speed
                         throttle = float(np.clip(speed_error * 0.04, 0.0, 0.5))
                         brake = float(np.clip(-speed_error * 0.04, 0.0, 1.0))
-                arrived_lock = (
-                    (edge_inst is not None and edge_inst.nav_state == "ARRIVED")
-                    or (route_follower is not None and NavigationState is not None and route_follower.state == NavigationState.ARRIVED)
-                )
-                ego.apply_control(carla.VehicleControl(
-                    throttle=throttle,
-                    steer=steer_command,
-                    brake=brake,
-                    hand_brake=arrived_lock,
-                ))
-                model_time_run += args.fixed_delta
             if reverse_recovery_active:
                 throttle = (
                     REVERSE_RECOVERY_THROTTLE
@@ -1510,6 +1626,30 @@ def main():
                     steer=safety_steer,
                     brake=1.0,
                 ))
+            elif not state["auto"]:
+                arrived_lock = (
+                    (edge_inst is not None and edge_inst.nav_state == "ARRIVED")
+                    or (route_follower is not None and NavigationState is not None and route_follower.state == NavigationState.ARRIVED)
+                )
+                awaiting_dest = (
+                    (edge_inst is not None and edge_inst.nav_state == "AWAITING_DESTINATION")
+                    or (route_follower is not None and NavigationState is not None and route_follower.state == NavigationState.AWAITING_DESTINATION)
+                )
+                if not arrived_lock and not awaiting_dest:
+                    steer_command, throttle = apply_lane_departure_guard(
+                        steer_command,
+                        throttle,
+                        lane_lateral,
+                        lane_yaw_err,
+                        on_driving_lane,
+                    )
+                ego.apply_control(carla.VehicleControl(
+                    throttle=throttle,
+                    steer=steer_command,
+                    brake=brake,
+                    hand_brake=arrived_lock,
+                ))
+                model_time_run += args.fixed_delta
 
             pipeline_ms = (time.perf_counter() - pipeline_start) * 1000
             sim_time_run += args.fixed_delta
@@ -1624,6 +1764,9 @@ def main():
                 "" if reverse_sonar_clearance_m is None else round(reverse_sonar_clearance_m, 2),
                 "" if reverse_actor_clearance_m is None else round(reverse_actor_clearance_m, 2),
                 "" if rear_clearance_m is None else round(rear_clearance_m, 2),
+                round(lane_lateral, 3),
+                round(lane_yaw_err, 2),
+                int(on_driving_lane),
             ])
             if frames_run % 20 == 0:
                 telemetry.flush()

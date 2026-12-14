@@ -11,6 +11,9 @@ import sys
 PROJECT_ROOT = Path(__file__).resolve().parent
 TRAINING_DIR = PROJECT_ROOT / "CARLA" / "EdgeNodeCar" / "training"
 MASTER_SCRIPT = TRAINING_DIR / "master.py"
+TRAIN_YOLO_SCRIPT = TRAINING_DIR / "train_yolo.py"
+TRAIN_CARLA_STEERING_SCRIPT = TRAINING_DIR / "train_carla_steering.py"
+TRAIN_MODEL_SCRIPT = TRAINING_DIR / "train_model.py"
 
 
 def map_basename(name):
@@ -186,8 +189,142 @@ def parse_args():
     return parser.parse_args()
 
 
+def _run_yolo_training():
+    epochs = prompt_int("YOLO training epochs", 3)
+    batch = prompt_int("YOLO batch size", 32)
+    imgsz = prompt_int("YOLO image size", 480)
+    device = choose_option(
+        "Choose the YOLO training device:",
+        [("0", "CUDA GPU 0"), ("cpu", "CPU")],
+    )
+    workers = prompt_int("Dataloader workers (0 recommended on Windows)", 0, minimum=0)
+    cache = choose_option(
+        "Choose dataset caching mode:",
+        [("disk", "Disk cache"), ("ram", "RAM cache"), ("false", "No cache")],
+    )
+    command = [
+        sys.executable,
+        str(TRAIN_YOLO_SCRIPT),
+        "--epochs",
+        str(epochs),
+        "--batch",
+        str(batch),
+        "--imgsz",
+        str(imgsz),
+        "--device",
+        device,
+        "--workers",
+        str(workers),
+        "--cache",
+        cache,
+    ]
+    print("Running YOLO training:")
+    print(subprocess.list2cmdline(command))
+    subprocess.run(command, cwd=PROJECT_ROOT, check=True)
+    return 0
+
+
+def _run_carla_steering_training():
+    epochs = prompt_int("Training epochs", 10)
+    batch_size = prompt_int("Training batch size", 64)
+    device = choose_option(
+        "Choose the training device:",
+        [
+            ("auto", "Automatic (CUDA when available)"),
+            ("cpu", "CPU"),
+            ("cuda", "CUDA"),
+        ],
+    )
+    command = [
+        sys.executable,
+        str(TRAIN_CARLA_STEERING_SCRIPT),
+        "--epochs",
+        str(epochs),
+        "--batch-size",
+        str(batch_size),
+        "--device",
+        device,
+    ]
+    print("Running CarlaSteeringForAV training:")
+    print(subprocess.list2cmdline(command))
+    subprocess.run(command, cwd=PROJECT_ROOT, check=True)
+    return 0
+
+
+def _run_offline_fused_training():
+    data_root = TRAINING_DIR / "data"
+    datasets = sorted(
+        p.parent for p in data_root.glob("*/manifest.jsonl") if p.is_file()
+    )
+    if not datasets:
+        raise FileNotFoundError(f"No manifest.jsonl datasets found under {data_root}")
+    dataset_dir = choose_option(
+        "Select an existing dataset to train FusedControlModel:",
+        [(d, d.name) for d in datasets],
+    )
+    behavior = (
+        "reverse"
+        if "reverse" in dataset_dir.name.lower()
+        else choose_option(
+            "Choose the driving behavior:",
+            [("forward", "Forward lane-following"), ("reverse", "Reverse driving")],
+        )
+    )
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    checkpoint = prompt_path(
+        "Checkpoint output path",
+        TRAINING_DIR / "checkpoints" / f"fused_{behavior}_{dataset_dir.name}_{timestamp}.pth",
+    )
+    epochs = prompt_int("Training epochs", 15)
+    batch_size = prompt_int("Training batch size", 32)
+    device = choose_option(
+        "Choose the training device:",
+        [
+            ("auto", "Automatic (CUDA when available)"),
+            ("cpu", "CPU"),
+            ("cuda", "CUDA"),
+        ],
+    )
+    command = [
+        sys.executable,
+        str(TRAIN_MODEL_SCRIPT),
+        "--manifest",
+        str(dataset_dir / "manifest.jsonl"),
+        "--behavior",
+        behavior,
+        "--output",
+        str(checkpoint),
+        "--epochs",
+        str(epochs),
+        "--batch-size",
+        str(batch_size),
+        "--device",
+        device,
+    ]
+    print("Running FusedControlModel training:")
+    print(subprocess.list2cmdline(command))
+    subprocess.run(command, cwd=PROJECT_ROOT, check=True)
+    return 0
+
+
 def main():
     args = parse_args()
+    target = choose_option(
+        "Choose what to train or collect:",
+        [
+            ("fused_carla", "FusedControlModel (collect & train on live CARLA map)"),
+            ("fused_offline", "FusedControlModel (train from existing dataset, no CARLA needed)"),
+            ("yolo", "YOLO Obstacle Detector (dataset/YoloTrainer)"),
+            ("carla_steering", "CarlaSteeringForAV RGB Steering Model (dataset/CarlaSteeringForAV)"),
+        ],
+    )
+    if target == "yolo":
+        return _run_yolo_training()
+    if target == "carla_steering":
+        return _run_carla_steering_training()
+    if target == "fused_offline":
+        return _run_offline_fused_training()
+
     import carla
 
     client = carla.Client(args.host, args.port)

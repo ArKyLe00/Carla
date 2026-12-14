@@ -149,6 +149,7 @@ class Minimap:
         padding: int = 14,
         map_name: Optional[str] = None,
         preferred_start: Optional[Tuple[float, ...]] = None,
+        show_default_markers: bool = True,
     ):
         """Initializes the Minimap.
 
@@ -168,6 +169,7 @@ class Minimap:
             self.position = "top-right"
         self.opacity = max(0.0, min(1.0, float(opacity)))
         self.padding = padding
+        self.show_default_markers = bool(show_default_markers)
         source_map_name = map_name or getattr(carla_map, "name", None) or "Town04"
         self.map_name = source_map_name.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
         self.map_key = map_cache_key(self.map_name)
@@ -463,52 +465,53 @@ class Minimap:
                 thickness=2, lineType=cv2.LINE_AA,
             )
 
-        # 2. Draw Start and Destination on sampled road points
-        marker_radius = max(3, int(round(self.size * 0.016)))
-        font_scale = max(0.28, self.size * 0.0012)
-        font_thick = 1
+        # 2. Draw Start and Destination on sampled road points (if enabled)
+        if self.show_default_markers:
+            marker_radius = max(3, int(round(self.size * 0.016)))
+            font_scale = max(0.28, self.size * 0.0012)
+            font_thick = 1
 
-        for location, label, color in (
-            (self.start_location, "Start", COLOR_START),
-            (self.destination_location, "Destination", COLOR_DESTINATION),
-        ):
-            px, py = self.world_to_pixel(location[0], location[1])
-            cv2.circle(
-                base, (px, py), marker_radius + 1, COLOR_MARKER_BORDER, -1,
-                lineType=cv2.LINE_AA,
-            )
-            cv2.circle(
-                base, (px, py), marker_radius, color, -1, lineType=cv2.LINE_AA
-            )
-            (text_w, text_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, font_thick)
+            for location, label, color in (
+                (self.start_location, "Start", COLOR_START),
+                (self.destination_location, "Destination", COLOR_DESTINATION),
+            ):
+                px, py = self.world_to_pixel(location[0], location[1])
+                cv2.circle(
+                    base, (px, py), marker_radius + 1, COLOR_MARKER_BORDER, -1,
+                    lineType=cv2.LINE_AA,
+                )
+                cv2.circle(
+                    base, (px, py), marker_radius, color, -1, lineType=cv2.LINE_AA
+                )
+                (text_w, text_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, font_thick)
 
-            text_x = px + marker_radius + 2
-            text_y = py + text_h // 2
-            if text_x + text_w > self.size - 4:
-                text_x = px - marker_radius - text_w - 2
-            text_x = max(4, text_x)
-            text_y = max(text_h + 4, min(self.size - text_h - 18, text_y))
+                text_x = px + marker_radius + 2
+                text_y = py + text_h // 2
+                if text_x + text_w > self.size - 4:
+                    text_x = px - marker_radius - text_w - 2
+                text_x = max(4, text_x)
+                text_y = max(text_h + 4, min(self.size - text_h - 18, text_y))
 
-            cv2.putText(
-                base,
-                label,
-                (text_x + 1, text_y + 1),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                font_scale,
-                (0, 0, 0),
-                font_thick,
-                lineType=cv2.LINE_AA,
-            )
-            cv2.putText(
-                base,
-                label,
-                (text_x, text_y),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                font_scale,
-                COLOR_TEXT,
-                font_thick,
-                lineType=cv2.LINE_AA,
-            )
+                cv2.putText(
+                    base,
+                    label,
+                    (text_x + 1, text_y + 1),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    font_scale,
+                    (0, 0, 0),
+                    font_thick,
+                    lineType=cv2.LINE_AA,
+                )
+                cv2.putText(
+                    base,
+                    label,
+                    (text_x, text_y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    font_scale,
+                    COLOR_TEXT,
+                    font_thick,
+                    lineType=cv2.LINE_AA,
+                )
 
         # 3. Draw the legend at the bottom of the minimap panel
         legend_h = max(18, int(self.size * 0.08))

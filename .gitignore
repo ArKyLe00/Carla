@@ -13,3 +13,11 @@ __pycache__/
 CARLA/EdgeNodeCar/CAR/results/
 /dataset
 dataset
+/CARLA/EdgeNodeCar/CAR/config/town01_roads_cache.json
+/CARLA/EdgeNodeCar/CAR/config/town01_opt_roads_cache.json
+/CARLA/EdgeNodeCar/CAR/config/town02_roads_cache.json
+/CARLA/EdgeNodeCar/CAR/config/town02_opt_roads_cache.json
+/CARLA/EdgeServerNavigation/config/town01_roads_cache.json
+/CARLA/EdgeServerNavigation/config/town01_opt_roads_cache.json
+/CARLA/EdgeServerNavigation/config/town02_roads_cache.json
+/CARLA/EdgeServerNavigation/config/town02_opt_roads_cache.json
