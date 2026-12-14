@@ -18,6 +18,7 @@ from CARLA.EdgeNodeCar.CAR.live_demo import (
     route_clears_obstacle,
     should_apply_emergency_brake,
     should_attempt_reverse_recovery,
+    should_stop_for_traffic_light,
     signed_speed_kmh,
     traffic_light_status,
 )
@@ -363,6 +364,17 @@ class TestLiveDemoSafety(unittest.TestCase):
         self.assertTrue(
             should_attempt_reverse_recovery(True, True, 3.0, False, "NONE", stopped_car)
         )
+
+    def test_traffic_light_stop_applies_at_red_and_yellow_trigger_box(self):
+        vehicle = FakeActor(1, 0.0)
+        vehicle.is_at_traffic_light = lambda: True
+        self.assertTrue(should_stop_for_traffic_light(vehicle, "RED"))
+        self.assertTrue(should_stop_for_traffic_light(vehicle, "YELLOW"))
+        self.assertFalse(should_stop_for_traffic_light(vehicle, "GREEN"))
+        self.assertFalse(should_stop_for_traffic_light(vehicle, "NONE"))
+
+        vehicle.is_at_traffic_light = lambda: False
+        self.assertFalse(should_stop_for_traffic_light(vehicle, "RED"))
 
 
 if __name__ == "__main__":

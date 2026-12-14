@@ -630,6 +630,16 @@ def traffic_light_status(vehicle):
     return str(getattr(state, "name", state)).rsplit(".", 1)[-1].upper()
 
 
+def should_stop_for_traffic_light(vehicle, traffic_light_state):
+    """Stop when approaching/at a RED or YELLOW traffic light."""
+    if str(traffic_light_state).upper() not in ("RED", "YELLOW"):
+        return False
+    at_light = getattr(vehicle, "is_at_traffic_light", None)
+    if callable(at_light):
+        return bool(at_light())
+    return True
+
+
 def find_lead(boxes, classes, width, height):
     cx, cy = width / 2.0, height / 2.0
     focal = width / (2.0 * np.tan(np.radians(CAMERA_FOV / 2.0)))
@@ -1681,6 +1691,8 @@ def main():
                         lane_yaw_err,
                         on_driving_lane,
                     )
+                    if should_stop_for_traffic_light(ego, traffic_light_state):
+                        throttle, brake = 0.0, 1.0
                 ego.apply_control(carla.VehicleControl(
                     throttle=throttle,
                     steer=steer_command,
