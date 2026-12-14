@@ -465,9 +465,10 @@ def main():
             "is unavailable or below the configured threshold."
         )
         cv2.namedWindow("CARLA training collector", cv2.WINDOW_NORMAL)
+        cv2.resizeWindow("CARLA training collector", 1280, 720)
         cv2.imshow(
             "CARLA training collector",
-            np.zeros((540, 960, 3), dtype=np.uint8),
+            np.zeros((720, 1280, 3), dtype=np.uint8),
         )
 
         steer = throttle = 0.0
