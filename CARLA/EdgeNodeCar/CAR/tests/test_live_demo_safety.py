@@ -17,6 +17,8 @@ from CARLA.EdgeNodeCar.CAR.live_demo import (
     reverse_recovery_steer,
     route_clears_obstacle,
     should_apply_emergency_brake,
+    should_attempt_reverse_recovery,
+    should_stop_for_traffic_light,
     signed_speed_kmh,
     traffic_light_status,
 )
@@ -341,6 +343,38 @@ class TestLiveDemoSafety(unittest.TestCase):
         s_off, t_off = apply_lane_departure_guard(0.0, 0.4, -1.0, -5.0, False)
         self.assertGreater(s_off, 0.0)
         self.assertAlmostEqual(t_off, 0.15)
+
+    def test_reverse_recovery_skips_red_lights_and_stopped_vehicles(self):
+        stopped_car = SimpleNamespace(type_id="vehicle.tesla.model3")
+        static_prop = SimpleNamespace(type_id="static.prop.streetbarrier")
+
+        # Stopped at red light -> do not reverse
+        self.assertFalse(
+            should_attempt_reverse_recovery(True, False, 3.0, False, "RED", static_prop)
+        )
+        # Stopped behind another vehicle in traffic -> do not reverse
+        self.assertFalse(
+            should_attempt_reverse_recovery(True, False, 3.0, False, "NONE", stopped_car)
+        )
+        # Stopped by fixed prop on green/no light -> allow reverse
+        self.assertTrue(
+            should_attempt_reverse_recovery(True, False, 3.0, False, "GREEN", static_prop)
+        )
+        # Collision recovery on green/no light -> allow reverse
+        self.assertTrue(
+            should_attempt_reverse_recovery(True, True, 3.0, False, "NONE", stopped_car)
+        )
+
+    def test_traffic_light_stop_applies_at_red_and_yellow_trigger_box(self):
+        vehicle = FakeActor(1, 0.0)
+        vehicle.is_at_traffic_light = lambda: True
+        self.assertTrue(should_stop_for_traffic_light(vehicle, "RED"))
+        self.assertTrue(should_stop_for_traffic_light(vehicle, "YELLOW"))
+        self.assertFalse(should_stop_for_traffic_light(vehicle, "GREEN"))
+        self.assertFalse(should_stop_for_traffic_light(vehicle, "NONE"))
+
+        vehicle.is_at_traffic_light = lambda: False
+        self.assertFalse(should_stop_for_traffic_light(vehicle, "RED"))
 
 
 if __name__ == "__main__":

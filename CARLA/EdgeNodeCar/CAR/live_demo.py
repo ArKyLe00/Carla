@@ -566,6 +566,29 @@ def reverse_recovery_has_stalled(
     return elapsed_s >= timeout_s and distance_m < minimum_progress_m
 
 
+def should_attempt_reverse_recovery(
+    failsafe_active,
+    collision_recovery_pending,
+    blocked_stationary_s,
+    reverse_recovery_attempted,
+    traffic_light_state,
+    nearest_actor,
+    delay_s=BLOCKED_RECOVERY_DELAY_S,
+):
+    """Allow reverse recovery only for collisions or fixed obstacles, never at red lights or traffic stops."""
+    if not failsafe_active or reverse_recovery_attempted:
+        return False
+    if blocked_stationary_s < delay_s:
+        return False
+    if str(traffic_light_state).upper() in ("RED", "YELLOW"):
+        return False
+    if collision_recovery_pending:
+        return True
+    if nearest_actor is not None and is_fixed_obstacle(nearest_actor):
+        return True
+    return False
+
+
 def lane_state(world_map, vehicle, carla):
     """Return signed lateral offset (+ = right of lane centre), yaw error (deg), and on_driving flag."""
     if world_map is None:
@@ -605,6 +628,16 @@ def traffic_light_status(vehicle):
         return "NONE"
     state = light.get_state()
     return str(getattr(state, "name", state)).rsplit(".", 1)[-1].upper()
+
+
+def should_stop_for_traffic_light(vehicle, traffic_light_state):
+    """Stop when approaching/at a RED or YELLOW traffic light."""
+    if str(traffic_light_state).upper() not in ("RED", "YELLOW"):
+        return False
+    at_light = getattr(vehicle, "is_at_traffic_light", None)
+    if callable(at_light):
+        return bool(at_light())
+    return True
 
 
 def find_lead(boxes, classes, width, height):
@@ -1124,7 +1157,18 @@ def main():
                 )
                 and not route_bypasses_obstacle
             ) or collision_recovery_pending
-            if (failsafe_active or collision_recovery_pending) and speed < 0.5:
+            traffic_light_state = traffic_light_status(ego)
+            if traffic_light_state != last_traffic_light_state:
+                print(f"[traffic-light] {traffic_light_state}")
+                last_traffic_light_state = traffic_light_state
+            waiting_in_traffic = (
+                not collision_recovery_pending
+                and (
+                    traffic_light_state in ("RED", "YELLOW")
+                    or (nearest_actor is not None and not is_fixed_obstacle(nearest_actor))
+                )
+            )
+            if (failsafe_active or collision_recovery_pending) and speed < 0.5 and not waiting_in_traffic:
                 blocked_stationary_s += args.fixed_delta
             elif not reverse_recovery_active:
                 blocked_stationary_s = 0.0
@@ -1225,10 +1269,13 @@ def main():
             reverse_actor_clearance_m = None
             rear_clearance_m = None
             reverse_distance_m = 0.0
-            assess_reverse_safety = reverse_recovery_active or (
-                failsafe_active
-                and blocked_stationary_s >= BLOCKED_RECOVERY_DELAY_S
-                and not reverse_recovery_attempted
+            assess_reverse_safety = reverse_recovery_active or should_attempt_reverse_recovery(
+                failsafe_active,
+                collision_recovery_pending,
+                blocked_stationary_s,
+                reverse_recovery_attempted,
+                traffic_light_state,
+                nearest_actor,
             )
             if assess_reverse_safety:
                 (
@@ -1450,10 +1497,7 @@ def main():
                         )
                         print("[safety] Starting low-speed reverse recovery")
 
-            traffic_light_state = traffic_light_status(ego)
-            if traffic_light_state != last_traffic_light_state:
-                print(f"[traffic-light] {traffic_light_state}")
-                last_traffic_light_state = traffic_light_state
+            # traffic_light_state already updated above before reverse-recovery check
 
             if previous_location is not None:
                 step_distance = location.distance(previous_location)
@@ -1647,6 +1691,8 @@ def main():
                         lane_yaw_err,
                         on_driving_lane,
                     )
+                    if should_stop_for_traffic_light(ego, traffic_light_state):
+                        throttle, brake = 0.0, 1.0
                 ego.apply_control(carla.VehicleControl(
                     throttle=throttle,
                     steer=steer_command,
